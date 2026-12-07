@@ -30,33 +30,13 @@ class DriverHomeController extends Controller
      */
     public function homeStats(Request $request)
     {
-        $user = $request->user();
-
-        // 1. Resolve Driver ID
-        $driverId = null;
-        if ($user && $user->role === 'driver') {
-            $driverId = $user->id;
-        } elseif ($request->filled('driver_id')) {
-            $driverId = $request->driver_id;
-        } elseif ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) {
-                $driverId = $found->id;
-                $user = $found;
-            }
-        }
-
-        // Fallback to active/demo driver if none provided (e.g. Mahmoud driver, ID 18)
-        if (!$driverId) {
-            $driverId = 18;
-            $user = User::find(18);
-        }
-
-        $driver = $user ?: User::find($driverId);
+        $driverId = (int) $this->resolveDriverId($request);
+        $driver = User::find($driverId);
+        $user = $driver;
 
         // 2. Count "Trip Requests" (Pending invitations + Matching new customer orders + Open scheduled trips + Direct shipment invitations)
         $countryFilter = $this->resolveDriverCountryFilter($request);
-        [$driverTruckTypeId] = $this->resolveDriverTruckFilters((int) $driverId);
+        [$driverTruckTypeId, $driverTruckSubTypeId] = $this->resolveDriverTruckFilters((int) $driverId);
         $requestBuckets = $this->getDriverRequestBuckets((int) $driverId, $countryFilter);
         $scheduledRequestsCount = $requestBuckets['invitations']->count()
             + $requestBuckets['matchingOrders']->count()
@@ -69,12 +49,15 @@ class DriverHomeController extends Controller
             ->where('driver_id', $driverId)
             ->where('status', 'pending')
             ->get()
-            ->filter(function ($sInv) use ($countryFilter, $driverTruckTypeId) {
+            ->filter(function ($sInv) use ($countryFilter, $driverTruckTypeId, $driverTruckSubTypeId) {
                 $sh = $sInv->shipment;
                 if (!$sh) {
                     return false;
                 }
                 if ($driverTruckTypeId && $sh->truck_type_id && (int) $sh->truck_type_id !== (int) $driverTruckTypeId) {
+                    return false;
+                }
+                if ($driverTruckSubTypeId && $sh->truck_sub_type_id && (int) $sh->truck_sub_type_id !== (int) $driverTruckSubTypeId) {
                     return false;
                 }
                 [$countryId, $country] = $this->resolveShipmentOriginCountry($sh);
@@ -124,13 +107,9 @@ class DriverHomeController extends Controller
         $activeTripsCount = max($acceptedScheduledTripsCount, $directScheduledTripsCount)
             + max($acceptedShipmentTripsCount, $directShipmentTripsCount);
 
-        // 4. Count "Completed Trips"
+        // 4. Count "Completed Trips" (includes scheduled trips, orders, and delivered shipments)
         $completedTripsList = $this->getCompletedTripsForDriver($driverId);
-        $completedShipmentsCount = Shipment::where('driver_id', $driverId)
-            ->where('status', 'delivered')
-            ->count();
-
-        $completedTripsCount = count($completedTripsList) + $completedShipmentsCount;
+        $completedTripsCount = count($completedTripsList);
         $realKmDriven = 0;
         foreach ($completedTripsList as $cTrip) {
             $realKmDriven += (int) ($cTrip['distance_km'] ?? 0);
@@ -199,29 +178,59 @@ class DriverHomeController extends Controller
             $order = $activeInvitation->scheduledTripOrder;
 
             $originName = 'Kuwait City';
+            $originNameAr = 'مدينة الكويت';
+            $originNameUr = 'کویت سٹی';
             $destName = 'Dammam';
+            $destNameAr = 'الدمام';
+            $destNameUr = 'دمام';
             if ($order && $order->pickupCity) {
                 $originName = $order->pickupCity->name_en ?: $order->pickupCity->name_ar;
+                $originNameAr = $order->pickupCity->name_ar ?: $originName;
+                $originNameUr = $order->pickupCity->name_ur ?: $originName;
             } elseif ($trip->route && $trip->route->originCity) {
                 $originName = $trip->route->originCity->name_en;
+                $originNameAr = $trip->route->originCity->name_ar ?: $originName;
+                $originNameUr = $trip->route->originCity->name_ur ?: $originName;
             }
             if ($order && $order->dropoffCity) {
                 $destName = $order->dropoffCity->name_en ?: $order->dropoffCity->name_ar;
+                $destNameAr = $order->dropoffCity->name_ar ?: $destName;
+                $destNameUr = $order->dropoffCity->name_ur ?: $destName;
             } elseif ($trip->route && $trip->route->destinationCity) {
                 $destName = $trip->route->destinationCity->name_en;
+                $destNameAr = $trip->route->destinationCity->name_ar ?: $destName;
+                $destNameUr = $trip->route->destinationCity->name_ur ?: $destName;
             }
 
-            $truckName = ($order && $order->truckType) ? $order->truckType->name_en : ($trip->truckType ? $trip->truckType->name_en : 'Flatbed');
-            $weightStr = ($order && $order->weight) ? number_format($order->weight, 0) . ' Kg' : ($trip->total_weight_ton ? number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : '20,000 Kg');
-            $cargoType = $truckName . ' · ' . $weightStr;
+            $truckModel = ($order && $order->truckType) ? $order->truckType : $trip->truckType;
+            $truckName = $truckModel ? $truckModel->name_en : 'Flatbed';
+            $truckNameAr = $truckModel ? ($truckModel->name_ar ?: $truckName) : 'سطحة';
+            $truckNameUr = $truckModel ? ($truckModel->name_ur ?: $truckName) : 'فلیٹ بیڈ';
+
+            $cargoModel = ($order && $order->shipmentType) ? $order->shipmentType : null;
+            $cargoName = $cargoModel
+                ? $cargoModel->name_en
+                : ($order && $order->shipment_name ? $order->shipment_name : 'General cargo');
+            $cargoNameAr = $cargoModel
+                ? ($cargoModel->name_ar ?: $cargoName)
+                : ($order && $order->shipment_name ? $order->shipment_name : 'بضائع عامة');
+            $cargoNameUr = $cargoModel
+                ? ($cargoModel->name_ur ?: $cargoName)
+                : ($order && $order->shipment_name ? $order->shipment_name : 'عام سامان');
+
+            $cargoType = $cargoName;
+            $cargoTypeAr = $cargoNameAr;
+            $cargoTypeUr = $cargoNameUr;
             $pricing = $this->resolveDriverTripPricing($trip, $order, $activeInvitation);
             $fleet = $this->getOrderFleetStats($order, $trip);
             $tripVal = 'KD ' . number_format($pricing['driver_price'], 0);
             $driverStage = $activeInvitation->driver_stage ?: ($order ? $order->status : $trip->status);
+            $remainingStages = $this->resolveRemainingStagesCount($driverStage);
+            $pickupAtIso = $this->resolvePickupIsoTimestamp($order, $trip);
 
-            $loadingDateStr = '16 Jul 2026, 14:00';
+            $loadingDateStr = '';
             if ($order && $order->loading_date) {
-                $loadingDateStr = date('d M Y', strtotime($order->loading_date)) . ($order->loading_time ? ', ' . substr($order->loading_time, 0, 5) : ', 14:00');
+                $loadingDateStr = date('d M Y', strtotime($order->loading_date)) . ($order->loading_time ? ', ' . substr($order->loading_time, 0, 5) : '');
             } elseif ($trip->trip_date) {
                 $loadingDateStr = date('d M Y', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '');
             }
@@ -229,19 +238,34 @@ class DriverHomeController extends Controller
             $activeTripData = [
                 'id'                  => 'TRP-' . $trip->id,
                 'origin'              => $originName,
+                'origin_ar'           => $originNameAr,
+                'origin_ur'           => $originNameUr,
                 'destination'         => $destName,
-                'status'              => (!$fleet['fleet_ready'] && $fleet['required'] > 1)
-                    ? "Waiting fleet ({$fleet['accepted']}/{$fleet['required']})"
-                    : ucfirst(str_replace('_', ' ', $driverStage ?: 'In progress')),
+                'destination_ar'      => $destNameAr,
+                'destination_ur'      => $destNameUr,
+                'status'              => ucfirst(str_replace('_', ' ', $driverStage ?: 'In progress')),
+                'driver_stage'        => $driverStage ?: 'confirmed',
                 'loading_date'        => $loadingDateStr,
+                'pickup_at'           => $pickupAtIso,
+                'truck_type'          => $truckName,
+                'truck_type_ar'       => $truckNameAr,
+                'truck_type_ur'       => $truckNameUr,
                 'cargo_type'          => $cargoType,
+                'cargo_type_ar'       => $cargoTypeAr,
+                'cargo_type_ur'       => $cargoTypeUr,
                 'trip_value'          => $tripVal,
-                'stops_remaining'     => '6 left',
+                'stops_remaining'     => $remainingStages . ' left',
+                'remaining_stages'    => $remainingStages,
+                'completed_stages'    => max(0, 6 - $remainingStages),
+                'total_stages'        => 6,
                 'fleet_required'      => $fleet['required'],
                 'fleet_accepted'      => $fleet['accepted'],
                 'fleet_remaining'     => $fleet['remaining'],
                 'fleet_ready'         => $fleet['fleet_ready'],
                 'driver_payment_type' => $pricing['payment_type'],
+                'driver_payout_label' => $pricing['payout_label'],
+                'upfront_paid'        => !empty($activeInvitation->upfront_paid_at),
+                'final_paid'          => !empty($activeInvitation->final_paid_at),
             ];
         }
 
@@ -262,13 +286,30 @@ class DriverHomeController extends Controller
         if (!$driverProfile && $driver) {
             $driverProfile = \App\Models\DriverProfile::where('user_id', $driver->id)->first();
         }
+        $primaryTruck = DriverTruck::with('truckType')
+            ->where('driver_id', $driverId)
+            ->where('is_default', 1)
+            ->first()
+            ?: DriverTruck::with('truckType')->where('driver_id', $driverId)->latest()->first();
+
+        $resolvedTruckTypeModel = ($primaryTruck && $primaryTruck->truckType)
+            ? $primaryTruck->truckType
+            : ($driverProfile && $driverProfile->truckType ? $driverProfile->truckType : null);
+
         $truckTypeName = 'Tanker';
-        if ($driverProfile && $driverProfile->truckType) {
-            $truckTypeName = $driverProfile->truckType->name_en ?: $driverProfile->truckType->name_ar;
+        $truckTypeNameAr = 'صهريج';
+        $truckTypeNameUr = 'ٹینکر';
+        if ($resolvedTruckTypeModel) {
+            $truckTypeName = $resolvedTruckTypeModel->name_en ?: $resolvedTruckTypeModel->name_ar;
+            $truckTypeNameAr = $resolvedTruckTypeModel->name_ar ?: $truckTypeName;
+            $truckTypeNameUr = $resolvedTruckTypeModel->name_ur ?: $truckTypeName;
         }
-        $plateNum = $driverProfile && $driverProfile->plate_number ? $driverProfile->plate_number : '1234';
+        $plateNum = ($primaryTruck && !empty($primaryTruck->plate_number))
+            ? $primaryTruck->plate_number
+            : ($driverProfile && $driverProfile->plate_number ? $driverProfile->plate_number : '1234');
         $ratingVal = $driverProfile && $driverProfile->rating ? (float)$driverProfile->rating : 5.0;
         $registrationDateStr = $driver && $driver->created_at ? $driver->created_at->format('d M Y') : '03 Nov 2026';
+        $driverPhotoUrl = $this->resolveDriverPhotoUrl($driver);
 
         return response()->json([
             'status'  => true,
@@ -277,6 +318,8 @@ class DriverHomeController extends Controller
                 'driver_id'             => $driver ? ($driver->client_code ?: 'DR-' . $driver->id) : 'DR-95818',
                 'driver_name'           => $name,
                 'driver_initials'       => $initials,
+                'photo'                 => $driverPhotoUrl,
+                'photo_url'             => $driverPhotoUrl,
                 'driver_email'          => $driver ? ($driver->email ?: 'mahmoudessapsffff@gmail.com') : 'mahmoudessapsffff@gmail.com',
                 'driver_phone'          => $driver ? ($driver->phone ? '+965 ' . $driver->phone : '+965 94959092') : '+965 94959092',
                 'rating'                => $ratingVal,
@@ -285,6 +328,8 @@ class DriverHomeController extends Controller
                 'registration_date'     => $registrationDateStr,
                 'with_salasil'          => $registrationDateStr,
                 'truck_type'            => $truckTypeName,
+                'truck_type_ar'         => $truckTypeNameAr,
+                'truck_type_ur'         => $truckTypeNameUr,
                 'plate_number'          => $plateNum,
                 'trip_requests_count'   => (int) $tripRequestsCount,
                 'active_trips_count'    => (int) $activeTripsCount,
@@ -294,6 +339,51 @@ class DriverHomeController extends Controller
                 'active_trip'           => $activeTripData,
             ]
         ], 200);
+    }
+
+    /**
+     * Format weight strictly in Tons (never Kg). If a legacy value looks like Kg (>= 500),
+     * automatically convert it to Tons by dividing by 1000.
+     */
+    private function formatWeightTons(?float $orderWeight, ?float $tripWeightTon, float $fallbackTon = 20.0, bool $prefixUpTo = false): string
+    {
+        $useUpTo = false;
+        if ($orderWeight !== null && $orderWeight > 0) {
+            $tons = $orderWeight >= 500 ? ($orderWeight / 1000.0) : $orderWeight;
+        } elseif ($tripWeightTon !== null && $tripWeightTon > 0) {
+            $tons = $tripWeightTon >= 500 ? ($tripWeightTon / 1000.0) : $tripWeightTon;
+            $useUpTo = $prefixUpTo;
+        } else {
+            $tons = $fallbackTon;
+            $useUpTo = $prefixUpTo;
+        }
+        $formatted = (fmod($tons, 1.0) == 0.0)
+            ? number_format($tons, 0)
+            : rtrim(rtrim(number_format($tons, 2), '0'), '.');
+        $unit = ((float) $tons === 1.0) ? 'Ton' : 'Tons';
+        return ($useUpTo ? 'Up to ' : '') . $formatted . ' ' . $unit;
+    }
+
+    /**
+     * Resolve full public URL for a driver's profile photo (handles filename, relative path, or full URL).
+     */
+    private function resolveDriverPhotoUrl(?User $driver): ?string
+    {
+        if (!$driver || empty($driver->photo)) {
+            return null;
+        }
+        $raw = trim((string) $driver->photo);
+        if ($raw === '') {
+            return null;
+        }
+        if (str_starts_with($raw, 'http://') || str_starts_with($raw, 'https://')) {
+            return $raw;
+        }
+        $clean = ltrim($raw, '/');
+        if (str_starts_with($clean, 'upload/') || str_starts_with($clean, 'storage/')) {
+            return url($clean);
+        }
+        return url('upload/user_images/' . $clean);
     }
 
     /**
@@ -324,9 +414,11 @@ class DriverHomeController extends Controller
             $completed = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
                 ->where('status', 'completed')
                 ->count();
-            if ($accepted === 0 && $order->driver_id) {
+            $orderStatusLower = strtolower(trim((string) ($order->status ?? '')));
+            $orderAllowsLegacyDriver = !in_array($orderStatusLower, ['new', 'pending', 'canceled', 'cancelled'], true);
+            if ($accepted === 0 && $order->driver_id && $orderAllowsLegacyDriver) {
                 $accepted = 1;
-                if (strtolower((string) $order->status) === 'delivered') {
+                if ($orderStatusLower === 'delivered') {
                     $completed = 1;
                 }
             }
@@ -351,7 +443,7 @@ class DriverHomeController extends Controller
 
         $remaining = max(0, $required - $accepted);
         $override = $trip ? (bool) $trip->fleet_override : false;
-        $fleetReady = ($accepted >= $required) || $override;
+        $fleetReady = ($accepted >= $required) || ($accepted > 0 && $override);
 
         return [
             'required'       => $required,
@@ -390,7 +482,7 @@ class DriverHomeController extends Controller
         }
 
         $payoutLabel = $paymentType === 'split_50_50'
-            ? '50% at trip start + 50% upon delivery'
+            ? '50% upon loading + 50% upon delivery'
             : '100% upon delivery completion';
 
         return [
@@ -462,7 +554,7 @@ class DriverHomeController extends Controller
                 }
 
                 $creditAmount = $upfrontHalf;
-                $desc = 'Upfront 50% start payout for ' . $refText . ' (الدفعة الأولى 50% عند بداية الرحلة)';
+                $desc = 'Upfront 50% start payout upon loading for ' . $refText . ' (الدفعة الأولى 50% عند التحميل)';
             } else {
                 if ($lockedInv && $lockedInv->final_paid_at) {
                     return 0.0;
@@ -502,6 +594,11 @@ class DriverHomeController extends Controller
             $newBal = round((float) ($driver->credit ?? 0.0) + $creditAmount, 2);
             $driver->credit = $newBal;
             $driver->save();
+
+            if ($driver->driverProfile) {
+                $driver->driverProfile->wallet_balance = $newBal;
+                $driver->driverProfile->save();
+            }
 
             WalletTransaction::create([
                 'user_id'                      => $driver->id,
@@ -556,12 +653,17 @@ class DriverHomeController extends Controller
             $order->save();
 
             if ($trip) {
-                $pendingOrders = $trip->orders()
-                    ->whereNotIn('status', ['delivered', 'completed', 'canceled'])
-                    ->count();
-                if ($pendingOrders === 0 && (int) $trip->available_capacity <= 0) {
-                    $trip->status = 'completed';
-                    $trip->save();
+                $isUnlimitedTrip = ((int) ($trip->number_of_trucks ?? 0) <= 0
+                    || (int) ($trip->total_capacity ?? 0) <= 0
+                    || (int) ($trip->total_capacity ?? 0) >= 999);
+                if (!$isUnlimitedTrip) {
+                    $pendingOrders = $trip->orders()
+                        ->whereNotIn('status', ['delivered', 'completed', 'canceled'])
+                        ->count();
+                    if ($pendingOrders === 0 && (int) $trip->available_capacity <= 0) {
+                        $trip->status = 'completed';
+                        $trip->save();
+                    }
                 }
             }
             return;
@@ -579,8 +681,13 @@ class DriverHomeController extends Controller
         $order->save();
 
         if ($trip && $order->status === 'in_transit' && !in_array($trip->status, ['completed', 'canceled'])) {
-            $trip->status = 'in_transit';
-            $trip->save();
+            $isUnlimitedTrip = ((int) ($trip->number_of_trucks ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) >= 999);
+            if (!$isUnlimitedTrip) {
+                $trip->status = 'in_transit';
+                $trip->save();
+            }
         }
     }
 
@@ -657,14 +764,14 @@ class DriverHomeController extends Controller
         }
 
         $aliasMap = [
-            'KW' => ['kuwait', 'state of kuwait', 'الكويت', 'دولة الكويت', 'kw'],
-            'SA' => ['saudi arabia', 'kingdom of saudi arabia', 'ksa', 'saudi', 'السعودية', 'السعوديه', 'المملكة العربية السعودية', 'المملكه العربيه السعوديه', 'sa'],
-            'AE' => ['uae', 'united arab emirates', 'u a e', 'emirates', 'الامارات', 'الإمارات', 'الامارات العربية المتحدة', 'الإمارات العربية المتحدة', 'ae'],
+            'KW' => ['kuwait', 'state of kuwait', 'الكويت', 'دولة الكويت', 'کویت', 'kw'],
+            'SA' => ['saudi arabia', 'kingdom of saudi arabia', 'ksa', 'saudi', 'السعودية', 'السعوديه', 'المملكة العربية السعودية', 'المملكه العربيه السعوديه', 'سعودی عرب', 'sa'],
+            'AE' => ['uae', 'united arab emirates', 'u a e', 'emirates', 'الامارات', 'الإمارات', 'الامارات العربية المتحدة', 'الإمارات العربية المتحدة', 'متحدہ عرب امارات', 'ae'],
             'QA' => ['qatar', 'state of qatar', 'قطر', 'دولة قطر', 'qa'],
-            'BH' => ['bahrain', 'kingdom of bahrain', 'البحرين', 'مملكة البحرين', 'bh'],
-            'OM' => ['oman', 'sultanate of oman', 'عمان', 'سلطنة عمان', 'om'],
+            'BH' => ['bahrain', 'kingdom of bahrain', 'البحرين', 'مملكة البحرين', 'بحرین', 'bh'],
+            'OM' => ['oman', 'sultanate of oman', 'عمان', 'عُمان', 'سلطنة عمان', 'om'],
             'EG' => ['egypt', 'arab republic of egypt', 'مصر', 'جمهورية مصر العربية', 'eg'],
-            'JO' => ['jordan', 'hashemite kingdom of jordan', 'الاردن', 'الأردن', 'المملكة الأردنية الهاشمية', 'jo'],
+            'JO' => ['jordan', 'hashemite kingdom of jordan', 'الاردن', 'الأردن', 'المملكة الأردنية الهاشمية', 'اردن', 'jo'],
         ];
 
         $en = $this->normalizeCountryToken((string) $country->name_en);
@@ -737,7 +844,8 @@ class DriverHomeController extends Controller
     private function matchesOriginCountry(?int $originCountryId, ?Country $originCountry, array $countryFilter): bool
     {
         if (empty($countryFilter['has_filter'])) {
-            return true;
+            // Require a verified driver GPS country before exposing trip requests.
+            return false;
         }
 
         if (!empty($countryFilter['country_id'])) {
@@ -765,10 +873,137 @@ class DriverHomeController extends Controller
     }
 
     /**
+     * Resolve persisted driver app settings with safe defaults (never breaks newly registered drivers).
+     */
+    private function resolveDriverAppSettings(int $driverId): array
+    {
+        $defaults = [
+            'available_for_trips'              => true,
+            'auto_accept_matching_trips'       => false,
+            'new_trip_requests_notification'   => true,
+            'trip_status_updates_notification' => true,
+            'payments_payouts_notification'    => true,
+            'offers_promotions_notification'   => false,
+            'share_live_location'              => true,
+        ];
+
+        $profile = DriverProfile::where('user_id', $driverId)->first();
+        if (!$profile) {
+            return $defaults;
+        }
+
+        $saved = [];
+        if (Schema::hasColumn('driver_profiles', 'app_settings')) {
+            $raw = $profile->app_settings;
+            if (is_array($raw)) {
+                $saved = $raw;
+            } elseif (is_string($raw) && trim($raw) !== '') {
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    $saved = $decoded;
+                }
+            }
+        }
+
+        $merged = $defaults;
+        foreach ($defaults as $key => $defaultVal) {
+            if (array_key_exists($key, $saved)) {
+                $merged[$key] = filter_var($saved[$key], FILTER_VALIDATE_BOOLEAN);
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * GET /api/driver/settings — Return driver app settings.
+     */
+    public function getDriverSettings(Request $request)
+    {
+        $driverId = $this->resolveRequestDriverId($request, false);
+        if (!$driverId) {
+            return response()->json(['status' => false, 'message' => 'Unauthenticated driver'], 401);
+        }
+
+        $settings = $this->resolveDriverAppSettings($driverId);
+        $profile = DriverProfile::where('user_id', $driverId)->first();
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Driver settings retrieved successfully',
+            'data'    => array_merge($settings, [
+                'availability_status' => $profile ? ($profile->availability_status ?? 'available') : 'available',
+            ]),
+        ], 200);
+    }
+
+    /**
+     * POST /api/driver/settings — Persist driver app settings & sync availability_status.
+     */
+    public function updateDriverSettings(Request $request)
+    {
+        $driverId = $this->resolveRequestDriverId($request, false);
+        if (!$driverId) {
+            return response()->json(['status' => false, 'message' => 'Unauthenticated driver'], 401);
+        }
+
+        $user = User::find($driverId);
+        if (!$user) {
+            return response()->json(['status' => false, 'message' => 'Driver not found'], 404);
+        }
+
+        $profile = DriverProfile::firstOrCreate(['user_id' => $driverId]);
+        $current = $this->resolveDriverAppSettings($driverId);
+
+        $keys = [
+            'available_for_trips',
+            'auto_accept_matching_trips',
+            'new_trip_requests_notification',
+            'trip_status_updates_notification',
+            'payments_payouts_notification',
+            'offers_promotions_notification',
+            'share_live_location',
+        ];
+
+        foreach ($keys as $key) {
+            if ($request->has($key)) {
+                $current[$key] = filter_var($request->input($key), FILTER_VALIDATE_BOOLEAN);
+            }
+        }
+
+        // Sync availability_status column in driver_profiles
+        if ($request->has('available_for_trips')) {
+            $profile->availability_status = $current['available_for_trips'] ? 'available' : 'offline';
+        }
+
+        if (Schema::hasColumn('driver_profiles', 'app_settings')) {
+            $profile->app_settings = $current;
+        }
+        $profile->save();
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Driver settings updated successfully',
+            'data'    => array_merge($current, [
+                'availability_status' => $profile->availability_status ?? 'available',
+            ]),
+        ], 200);
+    }
+
+    /**
      * Fetch matching pending invitations, new uninvited orders, and open scheduled trips for a driver.
      */
     private function getDriverRequestBuckets(int $driverId, array $countryFilter = []): array
     {
+        $driverSettings = $this->resolveDriverAppSettings($driverId);
+        if (empty($driverSettings['available_for_trips'])) {
+            return [
+                'invitations'    => collect(),
+                'matchingOrders' => collect(),
+                'matchingTrips'  => collect(),
+            ];
+        }
+
         [$driverTruckTypeId, $driverTruckSubTypeId] = $this->resolveDriverTruckFilters($driverId);
 
         $excludedTripIds = ScheduledTripDriverInvitation::where('driver_id', $driverId)
@@ -801,7 +1036,7 @@ class DriverHomeController extends Controller
             ->where('status', 'pending')
             ->latest()
             ->get()
-            ->filter(function ($inv) use ($countryFilter, $driverTruckTypeId) {
+            ->filter(function ($inv) use ($countryFilter, $driverTruckTypeId, $driverTruckSubTypeId) {
                 $ord = $inv->scheduledTripOrder;
                 $trip = $inv->scheduledTrip;
                 if (!$trip && !$ord) {
@@ -812,6 +1047,13 @@ class DriverHomeController extends Controller
                     ? ($ord->truck_type_id ?: ($trip ? $trip->truck_type_id : null))
                     : ($trip ? $trip->truck_type_id : null);
                 if ($driverTruckTypeId && $itemTruckTypeId && (int) $itemTruckTypeId !== (int) $driverTruckTypeId) {
+                    return false;
+                }
+
+                $itemTruckSubTypeId = $ord
+                    ? ($ord->truck_sub_type_id ?: ($trip ? $trip->truck_sub_type_id : null))
+                    : ($trip ? $trip->truck_sub_type_id : null);
+                if ($driverTruckSubTypeId && $itemTruckSubTypeId && (int) $itemTruckSubTypeId !== (int) $driverTruckSubTypeId) {
                     return false;
                 }
 
@@ -883,8 +1125,14 @@ class DriverHomeController extends Controller
 
             if ($driverTruckSubTypeId) {
                 $orderQuery->where(function ($q) use ($driverTruckSubTypeId) {
-                    $q->whereNull('truck_sub_type_id')
-                      ->orWhere('truck_sub_type_id', $driverTruckSubTypeId);
+                    $q->where('truck_sub_type_id', $driverTruckSubTypeId)
+                      ->orWhere(function ($nq) use ($driverTruckSubTypeId) {
+                          $nq->whereNull('truck_sub_type_id')
+                             ->whereHas('scheduledTrip', function ($sq) use ($driverTruckSubTypeId) {
+                                 $sq->whereNull('truck_sub_type_id')
+                                    ->orWhere('truck_sub_type_id', $driverTruckSubTypeId);
+                             });
+                      });
                 });
             }
 
@@ -955,6 +1203,11 @@ class DriverHomeController extends Controller
             }
 
             $matchingTrips = $matchingQuery->latest()->get()->filter(function ($trip) use ($countryFilter) {
+                // Open/unlimited scheduled trip templates (number_of_trucks <= 0) wait for a customer order
+                // so the customer chooses how many trucks are needed before dispatching to drivers.
+                if ((int) ($trip->number_of_trucks ?? 0) <= 0) {
+                    return false;
+                }
                 [$countryId, $country] = $this->resolveTripOriginCountry($trip);
                 if (!$this->matchesOriginCountry($countryId, $country, $countryFilter)) {
                     return false;
@@ -988,7 +1241,7 @@ class DriverHomeController extends Controller
         $trip = null;
         $inv = null;
 
-        if (preg_match('/^#?order_(\d+)/i', $cleanId, $om)) {
+        if (preg_match('/^#?(?:order_|ORD-)(\d+)/i', $cleanId, $om)) {
             $order = ScheduledTripOrder::find((int) $om[1]);
             if ($order) {
                 $trip = $order->scheduledTrip;
@@ -1202,7 +1455,8 @@ class DriverHomeController extends Controller
             }
 
             try {
-                if ($shipment && $shipment->user_id && ($custUser = User::find($shipment->user_id))) {
+                $shipmentCustomerId = $shipment ? ($shipment->customer_id ?: ($shipment->user_id ?? null)) : null;
+                if ($shipment && $shipmentCustomerId && ($custUser = User::find($shipmentCustomerId))) {
                     $driverName = $driver ? trim(($driver->fname ?? '') . ' ' . ($driver->lname ?? '')) : '';
                     if ($driverName === '') {
                         $driverName = 'Your driver';
@@ -1293,13 +1547,8 @@ class DriverHomeController extends Controller
         }
 
         $fleet = $this->getOrderFleetStats($order, $trip);
-        if (!$fleet['fleet_ready']) {
-            return response()->json([
-                'status'  => false,
-                'message' => "Cannot complete delivery yet. Waiting for all required trucks to be accepted ({$fleet['accepted']}/{$fleet['required']}).",
-                'data'    => ['fleet' => $fleet],
-            ], 422);
-        }
+        // Independent per-truck execution: each accepted driver can complete their own delivery & POD.
+        // Aggregate order status only becomes 'delivered' once all required trucks complete (via syncMultiTruckOrderStatus).
 
         $refId = ($order ? $order->id : ($trip ? $trip->id : '0')) . '_d' . $driverId;
         [$savedPhotos, $savedSignature] = $this->storePodMedia($request, $refId);
@@ -1376,8 +1625,11 @@ class DriverHomeController extends Controller
             $order->save();
             $this->syncMultiTruckOrderStatus($order, $trip);
         } elseif ($trip) {
+            $isUnlimitedTrip = ((int) ($trip->number_of_trucks ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) >= 999);
             $updatedFleet = $this->getOrderFleetStats(null, $trip);
-            if ($updatedFleet['completed'] >= $updatedFleet['required'] || ($updatedFleet['accepted'] <= 1 && (int) $trip->available_capacity <= 0)) {
+            if (!$isUnlimitedTrip && ($updatedFleet['completed'] >= $updatedFleet['required'] || ($updatedFleet['accepted'] <= 1 && (int) $trip->available_capacity <= 0))) {
                 $trip->status = 'completed';
                 $trip->driver_id = $trip->driver_id ?: $driverId;
                 $trip->save();
@@ -1456,17 +1708,7 @@ class DriverHomeController extends Controller
      */
     public function activeTrips(Request $request)
     {
-        $user = $request->user();
-        $driverId = null;
-        if ($user && $user->role === 'driver') {
-            $driverId = $user->id;
-        } elseif ($request->filled('driver_id')) {
-            $driverId = $request->driver_id;
-        } elseif ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) $driverId = $found->id;
-        }
-        if (!$driverId) $driverId = 18;
+        $driverId = (int) $this->resolveDriverId($request);
 
         $invitations = ScheduledTripDriverInvitation::with([
             'scheduledTrip.route.originCity',
@@ -1506,30 +1748,44 @@ class DriverHomeController extends Controller
             $order = $inv->scheduledTripOrder ?: $trip->orders->first();
 
             $fromCity = 'Farwaniya';
+            $fromCityAr = 'الفروانية';
+            $fromCityUr = 'فروانیہ';
             $toCity = 'Dammam';
+            $toCityAr = 'الدمام';
+            $toCityUr = 'دمام';
             if ($order) {
                 if ($order->pickupCity && ($order->pickupCity->name_en || $order->pickupCity->name_ar)) {
                     $fromCity = $order->pickupCity->name_en ?: $order->pickupCity->name_ar;
+                    $fromCityAr = $order->pickupCity->name_ar ?: $fromCity;
+                    $fromCityUr = $order->pickupCity->name_ur ?: $fromCity;
                 } elseif ($trip->route && $trip->route->originCity) {
                     $fromCity = $trip->route->originCity->name_en;
+                    $fromCityAr = $trip->route->originCity->name_ar ?: $fromCity;
+                    $fromCityUr = $trip->route->originCity->name_ur ?: $fromCity;
                 }
                 if ($order->dropoffCity && ($order->dropoffCity->name_en || $order->dropoffCity->name_ar)) {
                     $toCity = $order->dropoffCity->name_en ?: $order->dropoffCity->name_ar;
+                    $toCityAr = $order->dropoffCity->name_ar ?: $toCity;
+                    $toCityUr = $order->dropoffCity->name_ur ?: $toCity;
                 } elseif ($trip->route && $trip->route->destinationCity) {
                     $toCity = $trip->route->destinationCity->name_en;
+                    $toCityAr = $trip->route->destinationCity->name_ar ?: $toCity;
+                    $toCityUr = $trip->route->destinationCity->name_ur ?: $toCity;
                 }
             } elseif ($trip->route) {
                 $fromCity = $trip->route->originCity ? $trip->route->originCity->name_en : 'Farwaniya';
+                $fromCityAr = ($trip->route->originCity && $trip->route->originCity->name_ar) ? $trip->route->originCity->name_ar : $fromCity;
+                $fromCityUr = ($trip->route->originCity && $trip->route->originCity->name_ur) ? $trip->route->originCity->name_ur : $fromCity;
                 $toCity = $trip->route->destinationCity ? $trip->route->destinationCity->name_en : 'Dammam';
+                $toCityAr = ($trip->route->destinationCity && $trip->route->destinationCity->name_ar) ? $trip->route->destinationCity->name_ar : $toCity;
+                $toCityUr = ($trip->route->destinationCity && $trip->route->destinationCity->name_ur) ? $trip->route->destinationCity->name_ur : $toCity;
             }
 
             $fleet = $this->getOrderFleetStats($order, $trip);
             $pricing = $this->resolveDriverTripPricing($trip, $order, $inv);
             $orderStatus = $inv->driver_stage ?: ($order && $order->status ? strtolower($order->status) : 'confirmed');
             $statusTag = 'In progress';
-            if (!$fleet['fleet_ready'] && $fleet['required'] > 1) {
-                $statusTag = "Waiting fleet ({$fleet['accepted']}/{$fleet['required']})";
-            } elseif ($orderStatus === 'in_transit') {
+            if ($orderStatus === 'in_transit') {
                 $statusTag = 'In transit';
             } elseif ($orderStatus === 'arrived_dropoff') {
                 $statusTag = 'Arrived at drop-off';
@@ -1542,22 +1798,34 @@ class DriverHomeController extends Controller
             }
 
             $price = (float) $pricing['driver_price'];
-            $weight = $trip->total_weight_ton ? number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : '20,000 Kg';
-            if ($order && $order->weight) {
-                $weight = number_format(floatval($order->weight), 0) . ' Kg';
-            }
+            $weight = $this->formatWeightTons(
+                ($order && $order->weight) ? (float) $order->weight : null,
+                $trip->total_weight_ton ? (float) $trip->total_weight_ton : null,
+                20.0,
+                false
+            );
 
-            $truckType = ($order && $order->truckType) ? $order->truckType->name_en : ($trip->truckType ? $trip->truckType->name_en : 'Flatbed');
-            $cargoType = ($order && $order->shipmentType) ? $order->shipmentType->name_en : ($order && $order->shipment_name ? $order->shipment_name : 'General cargo');
+            $activeTruckModel = ($order && $order->truckType) ? $order->truckType : $trip->truckType;
+            $truckType = $activeTruckModel ? $activeTruckModel->name_en : 'Flatbed';
+            $truckTypeAr = $activeTruckModel ? ($activeTruckModel->name_ar ?: $truckType) : 'سطحة';
+            $truckTypeUr = $activeTruckModel ? ($activeTruckModel->name_ur ?: $truckType) : 'فلیٹ بیڈ';
+            $cargoModel = ($order && $order->shipmentType) ? $order->shipmentType : null;
+            $cargoType = $cargoModel ? $cargoModel->name_en : ($order && $order->shipment_name ? $order->shipment_name : 'General cargo');
+            $cargoTypeAr = $cargoModel ? ($cargoModel->name_ar ?: $cargoType) : ($order && $order->shipment_name ? $order->shipment_name : 'بضائع عامة');
+            $cargoTypeUr = $cargoModel ? ($cargoModel->name_ur ?: $cargoType) : ($order && $order->shipment_name ? $order->shipment_name : 'عام سامان');
 
-            $loadingDate = $trip->trip_date ? date('d M, H:i', strtotime($trip->trip_date . ' ' . ($trip->trip_time ?: '14:00'))) : '16 Jul, 14:00';
+            $loadingDate = $trip->trip_date
+                ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '')
+                : '';
             if ($order && $order->loading_date) {
-                $loadingDate = date('d M', strtotime($order->loading_date)) . ($order->loading_time ? ', ' . substr($order->loading_time, 0, 5) : ', 14:00');
+                $loadingDate = date('d M', strtotime($order->loading_date)) . ($order->loading_time ? ', ' . substr($order->loading_time, 0, 5) : '');
             }
+            $pickupAtIso = $this->resolvePickupIsoTimestamp($order, $trip);
 
             $distInfo = $this->resolveTripDistance($order, $trip);
             $dist = $distInfo['distance'];
-            $note = $order && $order->notes ? $order->notes : ($trip->notes ?: 'Driver assists');
+            $note = $order && $order->notes ? $order->notes : ($trip->notes ?: '');
+            $remainingStages = $this->resolveRemainingStagesCount($orderStatus);
 
             $list[] = [
                 'id'                   => 'TRP-' . $trip->id,
@@ -1566,17 +1834,32 @@ class DriverHomeController extends Controller
                 'order_number'         => $order ? $order->order_number : null,
                 'status_tag'           => $statusTag,
                 'order_status'         => $orderStatus,
+                'stops_remaining'      => $remainingStages . ' left',
+                'remaining_stages'     => $remainingStages,
+                'completed_stages'     => max(0, 6 - $remainingStages),
+                'total_stages'         => 6,
+                'upfront_paid'         => !empty($inv->upfront_paid_at),
+                'final_paid'           => !empty($inv->final_paid_at),
                 'posted_ago'           => $inv->updated_at ? $inv->updated_at->diffForHumans() : 'Active now',
                 'has_unread_dot'       => false,
                 'from_city'            => $fromCity,
+                'from_city_ar'         => $fromCityAr,
+                'from_city_ur'         => $fromCityUr,
                 'to_city'              => $toCity,
+                'to_city_ar'           => $toCityAr,
+                'to_city_ur'           => $toCityUr,
                 'price_kwd'            => $price,
                 'formatted_price'      => 'KWD ' . number_format($price, 0),
                 'loading_date'         => $loadingDate,
+                'pickup_at'            => $pickupAtIso,
                 'total_weight'         => 'Up to ' . $weight,
                 'truck_type'           => $truckType,
+                'truck_type_ar'        => $truckTypeAr,
+                'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
                 'cargo_type'           => $cargoType,
+                'cargo_type_ar'        => $cargoTypeAr,
+                'cargo_type_ur'        => $cargoTypeUr,
                 'distance'             => $dist,
                 'category'             => 'all',
                 'requested_trucks'     => 1,
@@ -1597,21 +1880,75 @@ class DriverHomeController extends Controller
     }
 
     /**
+     * Calculate exact remaining stages (out of the 6 driver trip stages)
+     * based on the driver's current stage.
+     */
+    private function resolveRemainingStagesCount(?string $stage): int
+    {
+        switch (strtolower(trim((string) $stage))) {
+            case 'delivered':
+            case 'completed':
+                return 0;
+            case 'arrived_dropoff':
+                return 1;
+            case 'in_transit':
+                return 2;
+            case 'loaded':
+                return 3;
+            case 'arrived_pickup':
+                return 4;
+            case 'confirmed':
+            case 'accepted':
+            default:
+                return 5;
+        }
+    }
+
+    /**
+     * Resolve an ISO-8601 pickup timestamp for local trip reminders.
+     */
+    private function resolvePickupIsoTimestamp($order, $trip): ?string
+    {
+        $dateRaw = null;
+        $timeRaw = null;
+
+        if ($order && !empty($order->loading_date)) {
+            $dateRaw = $order->loading_date;
+            $timeRaw = !empty($order->loading_time) ? $order->loading_time : null;
+        } elseif ($trip && !empty($trip->trip_date)) {
+            $dateRaw = $trip->trip_date;
+            $timeRaw = !empty($trip->trip_time) ? $trip->trip_time : null;
+        }
+
+        if (empty($dateRaw)) {
+            return null;
+        }
+
+        try {
+            $dateStr = $dateRaw instanceof \DateTimeInterface
+                ? $dateRaw->format('Y-m-d')
+                : date('Y-m-d', strtotime((string) $dateRaw));
+            $timeStr = '09:00:00';
+            if (!empty($timeRaw)) {
+                $cleanTime = trim((string) $timeRaw);
+                if (preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $cleanTime)) {
+                    $timeStr = strlen($cleanTime) <= 5 ? ($cleanTime . ':00') : $cleanTime;
+                } elseif (strtotime($cleanTime) !== false) {
+                    $timeStr = date('H:i:s', strtotime($cleanTime));
+                }
+            }
+            return \Carbon\Carbon::parse($dateStr . ' ' . $timeStr)->toIso8601String();
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
      * Get all completed / delivered trips for the driver.
      */
     public function completedTrips(Request $request)
     {
-        $user = $request->user();
-        $driverId = null;
-        if ($user && $user->role === 'driver') {
-            $driverId = $user->id;
-        } elseif ($request->filled('driver_id')) {
-            $driverId = $request->driver_id;
-        } elseif ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) $driverId = $found->id;
-        }
-        if (!$driverId) $driverId = 18;
+        $driverId = (int) $this->resolveDriverId($request);
 
         $list = $this->getCompletedTripsForDriver($driverId);
 
@@ -1623,27 +1960,296 @@ class DriverHomeController extends Controller
     }
 
     /**
+     * Get all rejected / declined trip & shipment requests for the driver as a reference log.
+     */
+    public function rejectedTrips(Request $request)
+    {
+        $driverId = (int) $this->resolveDriverId($request);
+        $items = [];
+
+        // 1. Rejected Scheduled Trip / Order Invitations
+        $rejectedTripInvs = ScheduledTripDriverInvitation::with([
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCity',
+            'scheduledTrip.truckType',
+            'scheduledTrip.orders.pickupCity',
+            'scheduledTrip.orders.dropoffCity',
+            'scheduledTrip.orders.truckType',
+            'scheduledTrip.orders.shipmentType',
+            'scheduledTripOrder.pickupCity',
+            'scheduledTripOrder.dropoffCity',
+            'scheduledTripOrder.truckType',
+            'scheduledTripOrder.shipmentType',
+        ])
+            ->where('driver_id', $driverId)
+            ->where('status', 'rejected')
+            ->latest('updated_at')
+            ->get();
+
+        foreach ($rejectedTripInvs as $inv) {
+            $trip = $inv->scheduledTrip;
+            $order = $inv->scheduledTripOrder ?: ($trip ? $trip->orders->first() : null);
+            if (!$trip && !$order) {
+                continue;
+            }
+
+            $fromCity = 'Farwaniya';
+            $fromCityAr = 'الفروانية';
+            $fromCityUr = 'فروانیہ';
+            $toCity = 'Dammam';
+            $toCityAr = 'الدمام';
+            $toCityUr = 'دمام';
+
+            if ($order && $order->pickupCity) {
+                $fromCity = $order->pickupCity->name_en ?: $order->pickupCity->name_ar;
+                $fromCityAr = $order->pickupCity->name_ar ?: $fromCity;
+                $fromCityUr = $order->pickupCity->name_ur ?: $fromCity;
+            } elseif ($trip && $trip->route && $trip->route->originCity) {
+                $fromCity = $trip->route->originCity->name_en ?: $trip->route->originCity->name_ar;
+                $fromCityAr = $trip->route->originCity->name_ar ?: $fromCity;
+                $fromCityUr = $trip->route->originCity->name_ur ?: $fromCity;
+            }
+
+            if ($order && $order->dropoffCity) {
+                $toCity = $order->dropoffCity->name_en ?: $order->dropoffCity->name_ar;
+                $toCityAr = $order->dropoffCity->name_ar ?: $toCity;
+                $toCityUr = $order->dropoffCity->name_ur ?: $toCity;
+            } elseif ($trip && $trip->route && $trip->route->destinationCity) {
+                $toCity = $trip->route->destinationCity->name_en ?: $trip->route->destinationCity->name_ar;
+                $toCityAr = $trip->route->destinationCity->name_ar ?: $toCity;
+                $toCityUr = $trip->route->destinationCity->name_ur ?: $toCity;
+            }
+
+            $pricing = $this->resolveDriverTripPricing($trip, $order, $inv);
+            $price = (float) ($pricing['driver_price'] ?? $inv->offered_price ?? 0);
+
+            $activeTruckModel = ($order && $order->truckType) ? $order->truckType : ($trip ? $trip->truckType : null);
+            $truckType = $activeTruckModel ? $activeTruckModel->name_en : 'Flatbed';
+            $truckTypeAr = $activeTruckModel ? ($activeTruckModel->name_ar ?: $truckType) : 'سطحة';
+            $truckTypeUr = $activeTruckModel ? ($activeTruckModel->name_ur ?: $truckType) : 'فلیٹ بیڈ';
+
+            $cargoModel = ($order && $order->shipmentType) ? $order->shipmentType : null;
+            $cargoType = $cargoModel ? $cargoModel->name_en : ($order && $order->shipment_name ? $order->shipment_name : 'General cargo');
+            $cargoTypeAr = $cargoModel ? ($cargoModel->name_ar ?: $cargoType) : ($order && $order->shipment_name ? $order->shipment_name : 'بضائع عامة');
+            $cargoTypeUr = $cargoModel ? ($cargoModel->name_ur ?: $cargoType) : ($order && $order->shipment_name ? $order->shipment_name : 'عام سامان');
+
+            $loadingDate = ($trip && $trip->trip_date)
+                ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '')
+                : '';
+            if ($order && $order->loading_date) {
+                $loadingDate = date('d M', strtotime($order->loading_date)) . ($order->loading_time ? ', ' . substr($order->loading_time, 0, 5) : '');
+            }
+
+            $distInfo = $this->resolveTripDistance($order, $trip);
+            $dist = $distInfo['distance'];
+            $sortTs = $inv->updated_at ? $inv->updated_at->timestamp : 0;
+
+            $items[] = [
+                '_sort_ts'            => $sortTs,
+                'id'                  => $order ? ('order_' . $order->id) : ('TRP-' . $trip->id),
+                'trip_id'             => $trip ? $trip->id : null,
+                'order_id'            => $order ? $order->id : null,
+                'order_number'        => $order ? ($order->order_number ?: ('TRP-' . ($trip ? $trip->id : $order->id))) : ('TRP-' . $trip->id),
+                'status_tag'          => 'Rejected',
+                'state'               => 'rejected',
+                'posted_ago'          => $inv->updated_at ? $inv->updated_at->diffForHumans() : '',
+                'has_unread_dot'      => false,
+                'from_city'           => $fromCity,
+                'from_city_ar'        => $fromCityAr,
+                'from_city_ur'        => $fromCityUr,
+                'to_city'             => $toCity,
+                'to_city_ar'          => $toCityAr,
+                'to_city_ur'          => $toCityUr,
+                'price_kwd'           => $price,
+                'formatted_price'     => 'KWD ' . number_format($price, 0),
+                'loading_date'        => $loadingDate,
+                'total_weight'        => '',
+                'truck_type'          => $truckType,
+                'truck_type_ar'       => $truckTypeAr,
+                'truck_type_ur'       => $truckTypeUr,
+                'note'                => '',
+                'rejection_reason'    => $inv->rejection_reason ? trim((string) $inv->rejection_reason) : '',
+                'rejected_at'         => $inv->updated_at ? $inv->updated_at->toIso8601String() : null,
+                'cargo_type'          => $cargoType,
+                'cargo_type_ar'       => $cargoTypeAr,
+                'cargo_type_ur'       => $cargoTypeUr,
+                'distance'            => $dist,
+                'category'            => 'rejected',
+                'driver_payment_type' => $pricing['payment_type'] ?? 'full_after',
+                'driver_payout_label' => $pricing['payout_label'] ?? null,
+            ];
+        }
+
+        // 2. Rejected Direct Shipment Invitations
+        $rejectedShipmentInvs = ShipmentDriverInvitation::with([
+            'shipment.pickupCity',
+            'shipment.dropoffCity',
+            'shipment.truckType',
+            'shipment.shipmentType',
+        ])
+            ->where('driver_id', $driverId)
+            ->where('status', 'rejected')
+            ->latest('updated_at')
+            ->get();
+
+        foreach ($rejectedShipmentInvs as $sInv) {
+            $shipment = $sInv->shipment;
+            if (!$shipment) {
+                continue;
+            }
+
+            $fromCity = $shipment->pickupCity ? ($shipment->pickupCity->name_en ?: $shipment->pickupCity->name_ar) : 'Kuwait';
+            $fromCityAr = $shipment->pickupCity ? ($shipment->pickupCity->name_ar ?: $fromCity) : 'الكويت';
+            $fromCityUr = $shipment->pickupCity ? ($shipment->pickupCity->name_ur ?: $fromCity) : 'کویت';
+
+            $toCity = $shipment->dropoffCity ? ($shipment->dropoffCity->name_en ?: $shipment->dropoffCity->name_ar) : 'Destination';
+            $toCityAr = $shipment->dropoffCity ? ($shipment->dropoffCity->name_ar ?: $toCity) : 'الوجهة';
+            $toCityUr = $shipment->dropoffCity ? ($shipment->dropoffCity->name_ur ?: $toCity) : 'منزل';
+
+            $truckType = $shipment->truckType ? $shipment->truckType->name_en : 'Truck';
+            $truckTypeAr = $shipment->truckType ? ($shipment->truckType->name_ar ?: $truckType) : 'شاحنة';
+            $truckTypeUr = $shipment->truckType ? ($shipment->truckType->name_ur ?: $truckType) : 'ٹرک';
+
+            $cargoType = $shipment->shipmentType ? $shipment->shipmentType->name_en : ($shipment->shipment_name ?: 'General cargo');
+            $cargoTypeAr = $shipment->shipmentType ? ($shipment->shipmentType->name_ar ?: $cargoType) : ($shipment->shipment_name ?: 'بضائع عامة');
+            $cargoTypeUr = $shipment->shipmentType ? ($shipment->shipmentType->name_ur ?: $cargoType) : ($shipment->shipment_name ?: 'عام سامان');
+
+            $price = (float) ($sInv->offered_price ?: $shipment->initial_price ?: 0);
+            $loadingDate = !empty($shipment->loading_date)
+                ? date('d M', strtotime($shipment->loading_date))
+                : ($shipment->created_at ? $shipment->created_at->format('d M') : '');
+            $sortTs = $sInv->updated_at ? $sInv->updated_at->timestamp : 0;
+
+            $items[] = [
+                '_sort_ts'            => $sortTs,
+                'id'                  => 'shipment_inv_' . $sInv->id,
+                'trip_id'             => null,
+                'order_id'            => $shipment->id,
+                'order_number'        => 'SHP-' . $shipment->id,
+                'status_tag'          => 'Rejected',
+                'state'               => 'rejected',
+                'posted_ago'          => $sInv->updated_at ? $sInv->updated_at->diffForHumans() : '',
+                'has_unread_dot'      => false,
+                'from_city'           => $fromCity,
+                'from_city_ar'        => $fromCityAr,
+                'from_city_ur'        => $fromCityUr,
+                'to_city'             => $toCity,
+                'to_city_ar'          => $toCityAr,
+                'to_city_ur'          => $toCityUr,
+                'price_kwd'           => $price,
+                'formatted_price'     => 'KWD ' . number_format($price, 0),
+                'loading_date'        => $loadingDate,
+                'total_weight'        => '',
+                'truck_type'          => $truckType,
+                'truck_type_ar'       => $truckTypeAr,
+                'truck_type_ur'       => $truckTypeUr,
+                'note'                => '',
+                'rejection_reason'    => $sInv->rejection_reason ? trim((string) $sInv->rejection_reason) : '',
+                'rejected_at'         => $sInv->updated_at ? $sInv->updated_at->toIso8601String() : null,
+                'cargo_type'          => $cargoType,
+                'cargo_type_ar'       => $cargoTypeAr,
+                'cargo_type_ur'       => $cargoTypeUr,
+                'distance'            => '--',
+                'category'            => 'rejected',
+                'driver_payment_type' => 'full_after',
+                'driver_payout_label' => null,
+            ];
+        }
+
+        usort($items, fn ($a, $b) => ($b['_sort_ts'] ?? 0) <=> ($a['_sort_ts'] ?? 0));
+        $cleanList = array_map(function ($row) {
+            unset($row['_sort_ts']);
+            return $row;
+        }, $items);
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Rejected trips fetched successfully',
+            'data'    => $cleanList,
+        ], 200);
+    }
+
+    /**
      * Get detailed earnings summary and activity history for driver.
+     */
+    /**
+     * Resolve the driver ID from Sanctum token first, then explicit driver_id / client_code.
+     */
+    private function resolveRequestDriverId(Request $request, bool $allowDemoFallback = false): ?int
+    {
+        $user = $request->user('sanctum') ?? $request->user();
+        if ($user && $user->role === 'driver') {
+            return (int) $user->id;
+        }
+        if ($request->filled('driver_id')) {
+            $rawId = trim((string) $request->driver_id);
+            if (is_numeric($rawId)) {
+                return (int) $rawId;
+            }
+            $foundByCode = User::where('client_code', $rawId)->first();
+            if ($foundByCode) {
+                return (int) $foundByCode->id;
+            }
+        }
+        if ($request->filled('user_id') && is_numeric($request->user_id)) {
+            return (int) $request->user_id;
+        }
+        if ($request->filled('client_code')) {
+            $found = User::where('client_code', trim((string) $request->client_code))->first();
+            if ($found) {
+                return (int) $found->id;
+            }
+        }
+        return $allowDemoFallback ? 18 : null;
+    }
+
+    /**
+     * Format growth percentage string comparing current vs previous period earnings.
+     */
+    private function formatGrowthRate(float $current, float $previous): string
+    {
+        if ($current <= 0.0 && $previous <= 0.0) {
+            return '0%';
+        }
+        if ($previous <= 0.0) {
+            return '+100%';
+        }
+        $pct = (int) round((($current - $previous) / $previous) * 100);
+        if ($pct > 0) {
+            return '+' . $pct . '%';
+        }
+        return $pct . '%';
+    }
+
+    /**
+     * Get comprehensive earnings & payment activity history for the driver.
      */
     public function earningsHistory(Request $request)
     {
-        $user = $request->user();
-        $driverId = null;
-        if ($user && $user->role === 'driver') {
-            $driverId = $user->id;
-        } elseif ($request->filled('driver_id')) {
-            $driverId = $request->driver_id;
-        } elseif ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) $driverId = $found->id;
+        $driverId = $this->resolveRequestDriverId($request, false);
+        if (!$driverId) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unauthenticated driver',
+            ], 401);
         }
-        if (!$driverId) $driverId = 18;
 
-        $driver = $user ?: User::find($driverId);
-        $driverCredit = $driver ? (float) ($driver->credit ?? 0.0) : 0.0;
+        $driver = User::find($driverId);
+        if (!$driver) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Driver not found',
+            ], 404);
+        }
 
-        // 1. Fetch wallet transactions for driver of type trip_earnings (and deposits)
-        $txQuery = WalletTransaction::with([
+        // Real current wallet balance: latest WalletTransaction balance_after, falling back to users.credit
+        $latestWalletTx = WalletTransaction::where('user_id', $driverId)->latest('id')->first();
+        $availableBalance = $latestWalletTx
+            ? max(0.0, (float) $latestWalletTx->balance_after)
+            : max(0.0, (float) ($driver->credit ?? 0.0));
+
+        // 1. Fetch wallet transactions for driver (earnings, deposits, and withdrawals)
+        $allTxQuery = WalletTransaction::with([
             'scheduledTrip.route.originCity',
             'scheduledTrip.route.destinationCity',
             'scheduledTrip.truckType',
@@ -1652,82 +2258,297 @@ class DriverHomeController extends Controller
             'scheduledTrip.orders.dropoffCity',
             'scheduledTrip.orders.truckType',
             'scheduledTrip.orders.proofOfDelivery',
+            'shipment.pickupCity',
+            'shipment.dropoffCity',
+            'shipment.customer',
+            'shipment.truckType',
         ])
             ->where('user_id', $driverId)
-            ->whereIn('type', ['trip_earnings', 'deposit'])
+            ->whereIn('type', ['trip_earnings', 'deposit', 'withdrawal'])
             ->latest('id')
             ->get();
 
         $transactions = [];
-        $totalEarnings = 0.0;
+        $earningEntries = []; // Normalized earning items used for accurate chart/trip/km aggregation
+        $lifetimeEarnings = 0.0;
+        $uniqueTripKeys = [];
 
-        foreach ($txQuery as $tx) {
+        foreach ($allTxQuery as $tx) {
             $amount = (float) $tx->amount;
-            $totalEarnings += $amount;
+            $txType = (string) $tx->type;
+            $isWithdrawal = ($txType === 'withdrawal');
+
+            $dateFormatted = $tx->created_at ? $tx->created_at->format('d M Y') : date('d M Y');
+            $timeFormatted = $tx->created_at ? $tx->created_at->format('H:i') : date('H:i');
+            $rawIsoDate = $tx->created_at ? $tx->created_at->toIso8601String() : null;
+            $refNumber = ($isWithdrawal ? 'WDR-' : 'PAY-')
+                . ($tx->created_at ? $tx->created_at->format('Y-md') : date('Y-md'))
+                . '-' . str_pad((string) $tx->id, 4, '0', STR_PAD_LEFT);
+
+            if ($isWithdrawal) {
+                $desc = (string) ($tx->description ?? '');
+                $hasTrackingCols = Schema::hasColumn('wallet_transactions', 'withdrawal_status');
+
+                $bankName = ($hasTrackingCols && !empty($tx->bank_name)) ? trim((string) $tx->bank_name) : 'Bank Transfer';
+                $maskedIban = ($hasTrackingCols && !empty($tx->iban))
+                    ? trim((string) $tx->iban)
+                    : ('Wallet ID •••• ' . ($driver->client_code ?: ('DR-' . $driver->id)));
+                $accountHolder = ($hasTrackingCols && !empty($tx->account_holder)) ? trim((string) $tx->account_holder) : '';
+
+                if ($bankName === 'Bank Transfer' && preg_match('/Bank Withdrawal Request\s*·\s*([^·]+)/i', $desc, $bm)) {
+                    $bankName = trim($bm[1]);
+                }
+                if (str_starts_with($maskedIban, 'Wallet ID') && preg_match('/IBAN:\s*([^·]+)/i', $desc, $im)) {
+                    $maskedIban = trim($im[1]);
+                }
+                if ($accountHolder === '' && preg_match('/Holder:\s*([^·]+)/i', $desc, $hm)) {
+                    $accountHolder = trim($hm[1]);
+                }
+
+                $storedWdrStatus = ($hasTrackingCols && !empty($tx->withdrawal_status))
+                    ? strtolower(trim((string) $tx->withdrawal_status))
+                    : '';
+
+                if ($storedWdrStatus !== '') {
+                    $wdrStage = $storedWdrStatus;
+                } elseif (stripos($desc, 'Rejected') !== false) {
+                    $wdrStage = 'rejected';
+                } elseif (stripos($desc, 'Transferred') !== false || stripos($desc, 'Completed') !== false) {
+                    $wdrStage = 'transferred';
+                } elseif (stripos($desc, 'Bank Withdrawal Request') !== false) {
+                    $wdrStage = 'pending';
+                } else {
+                    $wdrStage = 'transferred';
+                }
+
+                $isRejected = ($wdrStage === 'rejected');
+                $isRequestPending = ($wdrStage === 'pending' || $wdrStage === 'processing');
+
+                $wStatus = $isRejected ? 'rejected' : ($isRequestPending ? 'pending' : 'paid');
+                $wStatusLabel = $isRejected ? 'Rejected' : ($isRequestPending ? 'Pending Transfer' : 'Transferred');
+                $wStatusPrefix = $isRejected ? 'Rejected on ' : ($isRequestPending ? 'Requested on ' : 'Transferred on ');
+
+                $transferRef = ($hasTrackingCols && !empty($tx->transfer_reference)) ? trim((string) $tx->transfer_reference) : '';
+                if ($transferRef === '' && preg_match('/\(Ref:\s*([^)]+)\)/i', $desc, $rm)) {
+                    $transferRef = trim($rm[1]);
+                }
+
+                $proofFile = ($hasTrackingCols && !empty($tx->transfer_proof_file)) ? trim((string) $tx->transfer_proof_file) : null;
+                $proofUrl = $proofFile ? asset('upload/withdrawal_proofs/' . $proofFile) : null;
+                $proofIsPdf = $proofFile ? (strtolower(pathinfo($proofFile, PATHINFO_EXTENSION)) === 'pdf') : false;
+                $adminNote = ($hasTrackingCols && !empty($tx->admin_note)) ? trim((string) $tx->admin_note) : '';
+                $processedAt = ($hasTrackingCols && !empty($tx->processed_at))
+                    ? \Carbon\Carbon::parse($tx->processed_at)->format('d M Y, H:i')
+                    : '';
+
+                $transactions[] = [
+                    'id'                      => "tx_{$tx->id}",
+                    'transaction_id'          => $tx->id,
+                    'transaction_type'        => 'withdrawal',
+                    'is_withdrawal'           => true,
+                    'withdrawal_status'       => $wdrStage,
+                    'account_holder'          => $accountHolder,
+                    'transfer_reference'      => $transferRef,
+                    'transfer_proof_url'      => $proofUrl,
+                    'transfer_proof_is_pdf'   => $proofIsPdf,
+                    'admin_note'              => $adminNote,
+                    'processed_at'            => $processedAt,
+                    'reference_number'        => $refNumber,
+                    'trip_id'                 => '',
+                    'trip_lookup_id'          => '',
+                    'order_number'            => $refNumber,
+                    'route'                   => 'Bank Withdrawal',
+                    'route_en'                => 'Bank Withdrawal',
+                    'route_ar'                => 'سحب إلى البنك',
+                    'route_ur'                => 'بینک میں رقم نکالنا',
+                    'from_city'               => '',
+                    'from_city_en'            => '',
+                    'from_city_ar'            => '',
+                    'from_city_ur'            => '',
+                    'to_city'                 => '',
+                    'to_city_en'              => '',
+                    'to_city_ar'              => '',
+                    'to_city_ur'              => '',
+                    'amount'                  => $amount,
+                    'amount_formatted'        => 'KD ' . number_format($amount, 3),
+                    'amount_short'            => number_format($amount, 0) . ' KD',
+                    'status'                  => $wStatus,
+                    'status_label'            => $wStatusLabel,
+                    'date'                    => $dateFormatted,
+                    'time'                    => $timeFormatted,
+                    'raw_date'                => $rawIsoDate,
+                    'status_date_label'       => $wStatusPrefix . "{$dateFormatted}, {$timeFormatted}",
+                    'delivered_date'          => '',
+                    'customer_name'           => '',
+                    'receiver_name'           => '',
+                    'receiver_phone'          => '',
+                    'designated_truck'        => '',
+                    'distance'                => '',
+                    'distance_km'             => 0,
+                    'payout_method'           => 'Bank Transfer',
+                    'bank_name'               => $bankName,
+                    'masked_iban'             => $maskedIban,
+                    'base_fare'               => 'KD ' . number_format($amount, 3),
+                    'waiting_time_fee'        => 'KD 0.000',
+                    'fuel_surcharge'          => 'KD 0.000',
+                    'platform_fee'            => 'KD 0.000',
+                    'net_payout'              => 'KD ' . number_format($amount, 3),
+                    'balance_after'           => (float) $tx->balance_after,
+                    'balance_after_formatted' => 'KD ' . number_format((float) $tx->balance_after, 3),
+                    'description'             => $desc,
+                    'breakdown'               => [
+                        ['label' => 'Withdrawal amount', 'amount' => 'KD ' . number_format($amount, 3), 'is_deduction' => false],
+                        ['label' => 'Transfer fee', 'amount' => 'KD 0.000', 'is_deduction' => false],
+                    ],
+                ];
+                continue;
+            }
+
+            // Earning / deposit transaction
+            $lifetimeEarnings += $amount;
 
             $trip = $tx->scheduledTrip;
+            $shipment = $tx->shipment;
             $order = null;
+            $desc = (string) ($tx->description ?? '');
 
             // Try to match specific order from description or trip
-            if (preg_match('/(STO-\d+-[A-Z0-9]+)/i', $tx->description, $matches)) {
-                $orderNumber = $matches[1];
+            if (preg_match('/(STO-\d+-[A-Z0-9]+)/i', $desc, $matches)) {
                 $order = ScheduledTripOrder::with(['customer', 'pickupCity', 'dropoffCity', 'truckType', 'proofOfDelivery'])
-                    ->where('order_number', $orderNumber)
+                    ->where('order_number', $matches[1])
                     ->first();
-            } elseif (preg_match('/order #(\d+)/i', $tx->description, $matches)) {
+            } elseif (preg_match('/\bORD-(\d+)\b/i', $desc, $matches)) {
                 $order = ScheduledTripOrder::with(['customer', 'pickupCity', 'dropoffCity', 'truckType', 'proofOfDelivery'])
                     ->find((int) $matches[1]);
+            } elseif (preg_match('/order #(\d+)/i', $desc, $matches)) {
+                $order = ScheduledTripOrder::with(['customer', 'pickupCity', 'dropoffCity', 'truckType', 'proofOfDelivery'])
+                    ->find((int) $matches[1]);
+            }
+
+            if (!$trip && $order && $order->scheduled_trip_id) {
+                $trip = ScheduledTrip::with(['route.originCity', 'route.destinationCity', 'truckType'])
+                    ->find($order->scheduled_trip_id);
             }
 
             if (!$order && $trip && $trip->orders && $trip->orders->isNotEmpty()) {
                 $order = $trip->orders->where('driver_id', $driverId)->first() ?: $trip->orders->first();
             }
 
-            $fromCity = 'Farwaniya';
-            $toCity = 'Dubai';
+            $fromCityEn = '';
+            $fromCityAr = '';
+            $fromCityUr = '';
+            $toCityEn = '';
+            $toCityAr = '';
+            $toCityUr = '';
 
             if ($order) {
                 if ($order->pickupCity) {
-                    $fromCity = $order->pickupCity->name_en ?: $order->pickupCity->name_ar;
+                    $fromCityEn = trim((string) ($order->pickupCity->name_en ?: $order->pickupCity->name_ar));
+                    $fromCityAr = trim((string) ($order->pickupCity->name_ar ?: $fromCityEn));
+                    $fromCityUr = trim((string) ($order->pickupCity->name_ur ?: $fromCityEn));
+                } elseif (!empty($order->pickup_area)) {
+                    $fromCityEn = trim((string) $order->pickup_area);
+                    $fromCityAr = $fromCityEn;
+                    $fromCityUr = $fromCityEn;
                 }
                 if ($order->dropoffCity) {
-                    $toCity = $order->dropoffCity->name_en ?: $order->dropoffCity->name_ar;
+                    $toCityEn = trim((string) ($order->dropoffCity->name_en ?: $order->dropoffCity->name_ar));
+                    $toCityAr = trim((string) ($order->dropoffCity->name_ar ?: $toCityEn));
+                    $toCityUr = trim((string) ($order->dropoffCity->name_ur ?: $toCityEn));
+                } elseif (!empty($order->dropoff_area)) {
+                    $toCityEn = trim((string) $order->dropoff_area);
+                    $toCityAr = $toCityEn;
+                    $toCityUr = $toCityEn;
+                }
+            } elseif ($shipment) {
+                if ($shipment->pickupCity) {
+                    $fromCityEn = trim((string) ($shipment->pickupCity->name_en ?: $shipment->pickupCity->name_ar));
+                    $fromCityAr = trim((string) ($shipment->pickupCity->name_ar ?: $fromCityEn));
+                    $fromCityUr = trim((string) ($shipment->pickupCity->name_ur ?: $fromCityEn));
+                }
+                if ($shipment->dropoffCity) {
+                    $toCityEn = trim((string) ($shipment->dropoffCity->name_en ?: $shipment->dropoffCity->name_ar));
+                    $toCityAr = trim((string) ($shipment->dropoffCity->name_ar ?: $toCityEn));
+                    $toCityUr = trim((string) ($shipment->dropoffCity->name_ur ?: $toCityEn));
                 }
             } elseif ($trip && $trip->route) {
-                if ($trip->route->originCity) $fromCity = $trip->route->originCity->name_en ?: 'Farwaniya';
-                if ($trip->route->destinationCity) $toCity = $trip->route->destinationCity->name_en ?: 'Dubai';
+                if ($trip->route->originCity) {
+                    $fromCityEn = trim((string) ($trip->route->originCity->name_en ?: $trip->route->originCity->name_ar));
+                    $fromCityAr = trim((string) ($trip->route->originCity->name_ar ?: $fromCityEn));
+                    $fromCityUr = trim((string) ($trip->route->originCity->name_ur ?: $fromCityEn));
+                }
+                if ($trip->route->destinationCity) {
+                    $toCityEn = trim((string) ($trip->route->destinationCity->name_en ?: $trip->route->destinationCity->name_ar));
+                    $toCityAr = trim((string) ($trip->route->destinationCity->name_ar ?: $toCityEn));
+                    $toCityUr = trim((string) ($trip->route->destinationCity->name_ur ?: $toCityEn));
+                }
             }
-            $routeText = "$fromCity → $toCity";
 
-            $tripCode = $trip ? "TRP-{$trip->id}" : 'TRP-14';
-            $orderNumber = $order ? $order->order_number : ($tripCode);
-            $custInfo = $this->resolveCustomerDisplayName($order, $trip);
+            $routeTextEn = ($fromCityEn !== '' && $toCityEn !== '') ? "{$fromCityEn} → {$toCityEn}" : ($txType === 'deposit' ? 'Wallet Deposit' : 'Trip Payout');
+            $routeTextAr = ($fromCityAr !== '' && $toCityAr !== '') ? "{$fromCityAr} ← {$toCityAr}" : ($txType === 'deposit' ? 'إيداع في المحفظة' : 'مستحقات رحلة');
+            $routeTextUr = ($fromCityUr !== '' && $toCityUr !== '') ? "{$fromCityUr} ← {$toCityUr}" : ($txType === 'deposit' ? 'والیٹ میں رقم جمع' : 'ٹرپ ادائیگی');
+
+            $tripLookupId = $order
+                ? "ORD-{$order->id}"
+                : ($trip ? "TRP-{$trip->id}" : ($shipment ? "SHP-{$shipment->id}" : ''));
+            $tripCode = $tripLookupId !== '' ? "#{$tripLookupId}" : '';
+            $orderNumber = $order
+                ? (string) $order->order_number
+                : ($shipment ? (string) ($shipment->tracking_number ?: "SHP-{$shipment->id}") : $tripLookupId);
+
+            $custInfo = $this->resolveCustomerDisplayName($order, $trip, $shipment);
             $customerName = $custInfo['display_name'];
 
             $receiverName = ($order && $order->proofOfDelivery && $order->proofOfDelivery->receiver_name)
                 ? $order->proofOfDelivery->receiver_name
-                : ($order ? ($order->arrival_contact_name ?? 'Authorized Recipient') : 'Authorized Recipient');
+                : ($order ? ($order->arrival_contact_name ?? '') : '');
 
             $receiverPhone = ($order && $order->proofOfDelivery && $order->proofOfDelivery->receiver_phone)
                 ? $order->proofOfDelivery->receiver_phone
                 : ($order ? ($order->arrival_contact_phone ?? '') : '');
 
             $designatedTruck = $this->resolveDriverDesignatedTruck($driver, $order, $trip);
-            $txDistInfo = $this->resolveTripDistance($order, $trip);
+            $txDistInfo = $this->resolveTripDistance($order, $trip, $shipment);
+            $distKm = (int) ($txDistInfo['km'] ?? 0);
 
-            $dateFormatted = $tx->created_at ? $tx->created_at->format('d M Y') : date('d M Y');
-            $timeFormatted = $tx->created_at ? $tx->created_at->format('H:i') : date('H:i');
-            $refNumber = 'PAY-' . ($tx->created_at ? $tx->created_at->format('Y-md') : date('Y-md')) . '-' . str_pad($tx->id, 4, '0', STR_PAD_LEFT);
+            // Unique trip key so split 50%/50% payouts for the same order/trip count as 1 trip & 1 distance
+            $tripKey = $order
+                ? 'order_' . $order->id
+                : ($trip ? 'trip_' . $trip->id : ($shipment ? 'ship_' . $shipment->id : 'tx_' . $tx->id));
+            if ($txType === 'trip_earnings') {
+                $uniqueTripKeys[$tripKey] = true;
+            }
+
+            $earningEntries[] = [
+                'tx'          => $tx,
+                'amount'      => $amount,
+                'trip_key'    => $tripKey,
+                'is_trip'     => ($txType === 'trip_earnings' || $order !== null || $trip !== null || $shipment !== null),
+                'distance_km' => $distKm,
+                'created_at'  => $tx->created_at,
+            ];
 
             $transactions[] = [
                 'id'                      => "tx_{$tx->id}",
                 'transaction_id'          => $tx->id,
+                'transaction_type'        => $txType,
+                'is_withdrawal'           => false,
                 'reference_number'        => $refNumber,
-                'trip_id'                 => "#$tripCode",
+                'trip_id'                 => $tripCode,
+                'trip_lookup_id'          => $tripLookupId,
                 'order_number'            => $orderNumber,
-                'route'                   => $routeText,
-                'from_city'               => $fromCity,
-                'to_city'                 => $toCity,
+                'route'                   => $routeTextEn,
+                'route_en'                => $routeTextEn,
+                'route_ar'                => $routeTextAr,
+                'route_ur'                => $routeTextUr,
+                'from_city'               => $fromCityEn,
+                'from_city_en'            => $fromCityEn,
+                'from_city_ar'            => $fromCityAr,
+                'from_city_ur'            => $fromCityUr,
+                'to_city'                 => $toCityEn,
+                'to_city_en'              => $toCityEn,
+                'to_city_ar'              => $toCityAr,
+                'to_city_ur'              => $toCityUr,
                 'amount'                  => $amount,
                 'amount_formatted'        => 'KD ' . number_format($amount, 3),
                 'amount_short'            => number_format($amount, 0) . ' KD',
@@ -1735,6 +2556,7 @@ class DriverHomeController extends Controller
                 'status_label'            => 'Paid & Settled',
                 'date'                    => $dateFormatted,
                 'time'                    => $timeFormatted,
+                'raw_date'                => $rawIsoDate,
                 'status_date_label'       => "Paid on {$dateFormatted}, {$timeFormatted}",
                 'delivered_date'          => "Delivered {$dateFormatted}",
                 'customer_name'           => $customerName,
@@ -1742,9 +2564,10 @@ class DriverHomeController extends Controller
                 'receiver_phone'          => $receiverPhone,
                 'designated_truck'        => $designatedTruck,
                 'distance'                => $txDistInfo['distance'],
-                'payout_method'           => 'Driver Wallet (محفظة السائق)',
+                'distance_km'             => $distKm,
+                'payout_method'           => 'Driver Wallet',
                 'bank_name'               => 'Salasil Driver Wallet',
-                'masked_iban'             => 'Wallet ID •••• ' . ($driver ? $driver->client_code : 'DR-95818'),
+                'masked_iban'             => 'Wallet ID •••• ' . ($driver->client_code ?: ('DR-' . $driver->id)),
                 'base_fare'               => 'KD ' . number_format($amount, 3),
                 'waiting_time_fee'        => 'KD 0.000',
                 'fuel_surcharge'          => 'KD 0.000',
@@ -1752,7 +2575,7 @@ class DriverHomeController extends Controller
                 'net_payout'              => 'KD ' . number_format($amount, 3),
                 'balance_after'           => (float) $tx->balance_after,
                 'balance_after_formatted' => 'KD ' . number_format((float) $tx->balance_after, 3),
-                'description'             => $tx->description,
+                'description'             => $desc,
                 'breakdown'               => [
                     ['label' => 'Base trip fare', 'amount' => 'KD ' . number_format($amount, 3), 'is_deduction' => false],
                     ['label' => 'Waiting time (0 min)', 'amount' => 'KD 0.000', 'is_deduction' => false],
@@ -1762,45 +2585,266 @@ class DriverHomeController extends Controller
             ];
         }
 
-        $effectiveBalance = max($totalEarnings, $driverCredit);
-        $chartData = $this->buildEarningsChartData($txQuery, $driverId);
+        // 2. Real Pending Earnings from active (not yet delivered, not cancelled) accepted trips
+        $pendingEarnings = 0.0;
+        $activeInvs = ScheduledTripDriverInvitation::with(['scheduledTrip', 'scheduledTripOrder'])
+            ->where('driver_id', $driverId)
+            ->where('status', 'accepted')
+            ->where(function ($q) {
+                $q->whereNull('driver_stage')
+                  ->orWhere('driver_stage', '!=', 'delivered');
+            })
+            ->whereHas('scheduledTrip', function ($sq) {
+                $sq->whereNotIn('status', ['completed', 'cancelled', 'canceled']);
+            })
+            ->where(function ($q) {
+                $q->whereNull('scheduled_trip_order_id')
+                  ->orWhereHas('scheduledTripOrder', function ($oq) {
+                      $oq->whereNotIn('status', ['canceled', 'cancelled']);
+                  });
+            })
+            ->get();
+
+        foreach ($activeInvs as $aInv) {
+            $pricing = $this->resolveDriverTripPricing($aInv->scheduledTrip, $aInv->scheduledTripOrder, $aInv);
+            $expected = (float) ($pricing['driver_price'] ?? 0.0);
+            if ($expected <= 0) {
+                continue;
+            }
+            $alreadyPaidForInv = 0.0;
+            $invOrderNo = $aInv->scheduledTripOrder ? $aInv->scheduledTripOrder->order_number : null;
+            foreach ($earningEntries as $entry) {
+                $eTx = $entry['tx'];
+                $matched = false;
+                if ($invOrderNo && stripos((string) $eTx->description, $invOrderNo) !== false) {
+                    $matched = true;
+                } elseif (!$invOrderNo && $aInv->scheduled_trip_id && (int) $eTx->scheduled_trip_id === (int) $aInv->scheduled_trip_id) {
+                    $matched = true;
+                }
+                if ($matched) {
+                    $alreadyPaidForInv += (float) $entry['amount'];
+                }
+            }
+            $remaining = max(0.0, $expected - $alreadyPaidForInv);
+            $pendingEarnings += $remaining;
+        }
+
+        $chartData = $this->buildEarningsChartData($earningEntries, $driverId);
+        $thisMonthEarnings = (float) ($chartData['this_month']['total_earnings'] ?? 0.0);
+        $totalUniqueTrips = count($uniqueTripKeys);
+        $totalKmDriven = (int) ($chartData['all_time']['km_driven_num'] ?? 0);
 
         return response()->json([
             'status'  => true,
             'message' => 'Driver earnings and payment activity history retrieved successfully',
             'data'    => [
-                'total_earnings'           => $effectiveBalance,
-                'total_earnings_formatted' => 'KD ' . number_format($effectiveBalance, 3),
-                'total_earnings_short'     => number_format($effectiveBalance, 0) . ' KD',
-                'available_balance'        => 'KD ' . number_format($effectiveBalance, 3),
-                'available_balance_short'  => number_format($effectiveBalance, 0) . ' KD',
-                'pending_earnings'         => 'KD 0.000',
-                'trips_count'              => count($transactions),
-                'growth_rate'              => '+100%',
-                'weekly_date_range'        => $chartData['this_week']['date_range'],
-                'weekly_bars'              => $chartData['this_week']['bars'],
-                'chart_data'               => $chartData,
-                'transactions'             => $transactions,
+                'total_earnings'                => round($lifetimeEarnings, 3),
+                'total_earnings_formatted'      => 'KD ' . number_format($lifetimeEarnings, 3),
+                'total_earnings_short'          => number_format($lifetimeEarnings, 0) . ' KD',
+                'available_balance_num'         => round($availableBalance, 3),
+                'available_balance'             => 'KD ' . number_format($availableBalance, 3),
+                'available_balance_short'       => 'KD ' . number_format($availableBalance, 3),
+                'this_month_earnings_num'       => round($thisMonthEarnings, 3),
+                'this_month_earnings_formatted' => 'KD ' . number_format($thisMonthEarnings, 3),
+                'pending_earnings_num'          => round($pendingEarnings, 3),
+                'pending_earnings'              => 'KD ' . number_format($pendingEarnings, 3),
+                'trips_count'                   => $totalUniqueTrips,
+                'km_driven'                     => (string) $totalKmDriven,
+                'growth_rate'                   => $chartData['this_week']['growth_rate'],
+                'weekly_date_range'             => $chartData['this_week']['date_range'],
+                'weekly_bars'                   => $chartData['this_week']['bars'],
+                'chart_data'                    => $chartData,
+                'transactions'                  => $transactions,
             ],
         ], 200);
     }
 
     /**
-     * Build dynamic earnings chart data for this_week, this_month, and all_time periods.
+     * Submit a real driver bank withdrawal request: deducts from wallet atomically,
+     * records a withdrawal WalletTransaction, updates users.credit, and alerts Admin Panel.
      */
-    private function buildEarningsChartData($txQuery, $driverId)
+    public function requestWithdrawal(Request $request)
+    {
+        $driverId = $this->resolveRequestDriverId($request, false);
+        if (!$driverId) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unauthenticated driver',
+            ], 401);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'amount'         => 'required|numeric|min:1',
+            'bank_name'      => 'required|string|max:120',
+            'iban'           => 'required|string|min:8|max:50',
+            'account_holder' => 'nullable|string|max:120',
+            'notes'          => 'nullable|string|max:255',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status'  => false,
+                'message' => $validator->errors()->first(),
+                'errors'  => $validator->errors(),
+            ], 422);
+        }
+
+        $amount = round((float) $request->input('amount'), 3);
+        $bankName = trim((string) $request->input('bank_name'));
+        $iban = strtoupper(preg_replace('/\s+/', '', (string) $request->input('iban')));
+        $accountHolder = trim((string) $request->input('account_holder', ''));
+        $notes = trim((string) $request->input('notes', ''));
+
+        $result = DB::transaction(function () use ($driverId, $amount, $bankName, $iban, $accountHolder, $notes) {
+            $driver = User::where('id', $driverId)->lockForUpdate()->first();
+            if (!$driver) {
+                return ['error' => 'Driver not found', 'code' => 404];
+            }
+
+            $lastTx = WalletTransaction::where('user_id', $driverId)->latest('id')->first();
+            $currentBalance = $lastTx
+                ? max(0.0, (float) $lastTx->balance_after)
+                : max(0.0, (float) ($driver->credit ?? 0.0));
+
+            if ($amount > $currentBalance + 0.0001) {
+                return [
+                    'error' => 'Requested amount exceeds available wallet balance (' . number_format($currentBalance, 3) . ' KWD).',
+                    'code'  => 422,
+                ];
+            }
+
+            $newBalance = max(0.0, round($currentBalance - $amount, 3));
+            $descParts = [
+                'Bank Withdrawal Request',
+                $bankName,
+                'IBAN: ' . $iban,
+            ];
+            if ($accountHolder !== '') {
+                $descParts[] = 'Holder: ' . $accountHolder;
+            }
+            if ($notes !== '') {
+                $descParts[] = $notes;
+            }
+            $description = Str::limit(implode(' · ', $descParts), 250, '');
+
+            $txnPayload = [
+                'user_id'       => $driverId,
+                'amount'        => $amount,
+                'type'          => 'withdrawal',
+                'balance_after' => $newBalance,
+                'description'   => $description,
+            ];
+            if (Schema::hasColumn('wallet_transactions', 'withdrawal_status')) {
+                $txnPayload['withdrawal_status'] = 'pending';
+                $txnPayload['bank_name'] = $bankName;
+                $txnPayload['iban'] = $iban;
+                $txnPayload['account_holder'] = $accountHolder !== '' ? $accountHolder : null;
+            }
+            $txn = WalletTransaction::create($txnPayload);
+
+            $driver->credit = $newBalance;
+            $driver->save();
+
+            return [
+                'driver'      => $driver,
+                'txn'         => $txn,
+                'new_balance' => $newBalance,
+            ];
+        });
+
+        if (isset($result['error'])) {
+            return response()->json([
+                'status'  => false,
+                'message' => $result['error'],
+            ], $result['code']);
+        }
+
+        $driver = $result['driver'];
+        $txn = $result['txn'];
+        $newBalance = (float) $result['new_balance'];
+        $refNumber = 'WDR-' . date('Y-md') . '-' . str_pad((string) $txn->id, 4, '0', STR_PAD_LEFT);
+        $driverName = trim(($driver->fname ?? '') . ' ' . ($driver->lname ?? '')) ?: ($driver->email ?: ('Driver #' . $driver->id));
+
+        // Notify Admin Panel
+        try {
+            \App\Services\AdminNotificationService::send([
+                'type'         => 'driver_withdrawal',
+                'title'        => "Driver Withdrawal Request ({$refNumber})",
+                'title_en'     => "Driver Withdrawal Request ({$refNumber})",
+                'title_ar'     => "طلب سحب رصيد سائق ({$refNumber})",
+                'message'      => "{$driverName} requested bank withdrawal of " . number_format($amount, 3) . " KWD to {$bankName} (IBAN: {$iban}). Remaining wallet balance: " . number_format($newBalance, 3) . ' KWD.',
+                'target_url'   => route('all.wallets', ['tab' => 'withdrawals'], false),
+                'icon'         => 'bx-money-withdraw',
+                'icon_bg'      => 'rgba(245, 158, 11, 0.15)',
+                'icon_color'   => '#F59E0B',
+                'status'       => 'warning',
+                'reference_id' => $txn->id,
+                'metadata'     => [
+                    'transaction_id' => $txn->id,
+                    'driver_id'      => $driver->id,
+                    'amount'         => $amount,
+                    'bank_name'      => $bankName,
+                    'iban'           => $iban,
+                    'account_holder' => $accountHolder,
+                ],
+            ]);
+        } catch (\Throwable $ignoreAdminNotif) {
+        }
+
+        // Notify Driver
+        try {
+            $driver->notify(new \App\Notifications\CustomerActivityNotification([
+                'title'        => "Withdrawal Request Submitted · {$refNumber}",
+                'body'         => 'Your bank withdrawal request of ' . number_format($amount, 3) . " KWD to {$bankName} ({$iban}) has been submitted for processing. Remaining balance: " . number_format($newBalance, 3) . ' KWD.',
+                'type'         => 'payment',
+                'reference_id' => $refNumber,
+                'action_route' => '/driver_earnings_screen',
+            ]));
+        } catch (\Throwable $ignoreDriverNotif) {
+        }
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Withdrawal request submitted successfully',
+            'data'    => [
+                'transaction_id'          => $txn->id,
+                'reference_number'        => $refNumber,
+                'amount'                  => $amount,
+                'available_balance_num'   => $newBalance,
+                'available_balance'       => 'KD ' . number_format($newBalance, 3),
+                'bank_name'               => $bankName,
+                'iban'                    => $iban,
+            ],
+        ], 200);
+    }
+
+    /**
+     * Build dynamic earnings chart data for this_week, this_month, and all_time periods
+     * using deduplicated trips and real distances (km).
+     */
+    private function buildEarningsChartData(array $earningEntries, int $driverId): array
     {
         $now = \Carbon\Carbon::now();
 
-        // 1. THIS WEEK (Sat to Fri)
+        // 1. THIS WEEK (Sat to Fri) + PREVIOUS WEEK for real growth rate
         $startOfWeek = $now->copy()->startOfWeek(\Carbon\Carbon::SATURDAY);
         $endOfWeek = $startOfWeek->copy()->addDays(6)->endOfDay();
+        $prevWeekStart = $startOfWeek->copy()->subDays(7);
+        $prevWeekEnd = $startOfWeek->copy()->subSecond();
         $weekDateRange = $startOfWeek->format('d M') . ' – ' . $endOfWeek->format('d M');
 
         $weekDays = [];
         $maxWeekAmount = 0.0;
         $totalWeekEarnings = 0.0;
-        $totalWeekTrips = 0;
+        $weekUniqueTrips = []; // trip_key => distance_km
+
+        $prevWeekEarnings = 0.0;
+        foreach ($earningEntries as $entry) {
+            $dt = $entry['created_at'];
+            if ($dt && $dt->between($prevWeekStart, $prevWeekEnd)) {
+                $prevWeekEarnings += (float) $entry['amount'];
+            }
+        }
 
         for ($i = 0; $i < 7; $i++) {
             $dayDate = $startOfWeek->copy()->addDays($i);
@@ -1808,11 +2852,16 @@ class DriverHomeController extends Controller
             $dayLabel = $dayDate->format('D');
 
             $dayAmount = 0.0;
-            $dayTrips = 0;
-            foreach ($txQuery as $tx) {
-                if ($tx->created_at && $tx->created_at->format('Y-m-d') === $dayStr) {
-                    $dayAmount += (float) $tx->amount;
-                    $dayTrips++;
+            $dayUniqueTrips = [];
+            foreach ($earningEntries as $entry) {
+                $dt = $entry['created_at'];
+                if ($dt && $dt->format('Y-m-d') === $dayStr) {
+                    $dayAmount += (float) $entry['amount'];
+                    if ($entry['is_trip']) {
+                        $tKey = $entry['trip_key'];
+                        $dayUniqueTrips[$tKey] = true;
+                        $weekUniqueTrips[$tKey] = max((int) ($weekUniqueTrips[$tKey] ?? 0), (int) $entry['distance_km']);
+                    }
                 }
             }
 
@@ -1820,15 +2869,15 @@ class DriverHomeController extends Controller
                 $maxWeekAmount = $dayAmount;
             }
             $totalWeekEarnings += $dayAmount;
-            $totalWeekTrips += $dayTrips;
+            $dayTripsCount = count($dayUniqueTrips);
 
             $weekDays[] = [
                 'day_label'        => $dayLabel,
                 'full_date'        => $dayDate->format('d M'),
-                'amount'           => $dayAmount,
+                'amount'           => round($dayAmount, 3),
                 'amount_formatted' => 'KD ' . number_format($dayAmount, 3),
                 'amount_short'     => number_format($dayAmount, 0) . ' KD',
-                'trips_count'      => $dayTrips,
+                'trips_count'      => $dayTripsCount,
                 'is_today'         => ($dayStr === $now->format('Y-m-d')),
                 'raw_date'         => $dayStr,
             ];
@@ -1846,10 +2895,22 @@ class DriverHomeController extends Controller
             $weekBars[] = $wd;
         }
 
-        // 2. THIS MONTH (Weeks of current month)
+        $totalWeekTrips = count($weekUniqueTrips);
+        $totalWeekKm = array_sum($weekUniqueTrips);
+
+        // 2. THIS MONTH (Weeks of current month) + PREVIOUS MONTH for growth rate
         $startOfMonth = $now->copy()->startOfMonth();
         $endOfMonth = $now->copy()->endOfMonth();
+        $prevMonthStr = $now->copy()->subMonthNoOverflow()->format('Y-m');
         $monthDateRange = $startOfMonth->format('d M') . ' – ' . $endOfMonth->format('d M Y');
+
+        $prevMonthEarnings = 0.0;
+        foreach ($earningEntries as $entry) {
+            $dt = $entry['created_at'];
+            if ($dt && $dt->format('Y-m') === $prevMonthStr) {
+                $prevMonthEarnings += (float) $entry['amount'];
+            }
+        }
 
         $monthPeriods = [
             ['label' => '1-7 ' . $now->format('M'), 'start' => 1, 'end' => 7],
@@ -1860,18 +2921,23 @@ class DriverHomeController extends Controller
 
         $maxMonthPeriodAmount = 0.0;
         $totalMonthEarnings = 0.0;
-        $totalMonthTrips = 0;
+        $monthUniqueTrips = [];
         $monthBarsData = [];
 
         foreach ($monthPeriods as $p) {
             $pAmount = 0.0;
-            $pTrips = 0;
-            foreach ($txQuery as $tx) {
-                if ($tx->created_at && $tx->created_at->format('Y-m') === $now->format('Y-m')) {
-                    $dayNum = (int) $tx->created_at->format('d');
+            $pUniqueTrips = [];
+            foreach ($earningEntries as $entry) {
+                $dt = $entry['created_at'];
+                if ($dt && $dt->format('Y-m') === $now->format('Y-m')) {
+                    $dayNum = (int) $dt->format('d');
                     if ($dayNum >= $p['start'] && $dayNum <= $p['end']) {
-                        $pAmount += (float) $tx->amount;
-                        $pTrips++;
+                        $pAmount += (float) $entry['amount'];
+                        if ($entry['is_trip']) {
+                            $tKey = $entry['trip_key'];
+                            $pUniqueTrips[$tKey] = true;
+                            $monthUniqueTrips[$tKey] = max((int) ($monthUniqueTrips[$tKey] ?? 0), (int) $entry['distance_km']);
+                        }
                     }
                 }
             }
@@ -1879,15 +2945,14 @@ class DriverHomeController extends Controller
                 $maxMonthPeriodAmount = $pAmount;
             }
             $totalMonthEarnings += $pAmount;
-            $totalMonthTrips += $pTrips;
 
             $monthBarsData[] = [
                 'day_label'        => $p['label'],
                 'full_date'        => $p['label'],
-                'amount'           => $pAmount,
+                'amount'           => round($pAmount, 3),
                 'amount_formatted' => 'KD ' . number_format($pAmount, 3),
                 'amount_short'     => number_format($pAmount, 0) . ' KD',
-                'trips_count'      => $pTrips,
+                'trips_count'      => count($pUniqueTrips),
             ];
         }
 
@@ -1903,12 +2968,15 @@ class DriverHomeController extends Controller
             $monthBars[] = $mb;
         }
 
-        // 3. ALL TIME (Last 6 months)
+        $totalMonthTrips = count($monthUniqueTrips);
+        $totalMonthKm = array_sum($monthUniqueTrips);
+
+        // 3. ALL TIME (Last 6 months bars + true all-time totals across all earning entries)
         $allTimeDateRange = $now->copy()->subMonths(5)->format('M') . ' – ' . $now->format('M Y');
         $maxAllTimeAmount = 0.0;
         $allTimeBarsData = [];
-        $totalAllTimeEarnings = 0.0;
-        $totalAllTimeTrips = 0;
+        $recent3MonthsEarnings = 0.0;
+        $prior3MonthsEarnings = 0.0;
 
         for ($m = 5; $m >= 0; $m--) {
             $monthDate = $now->copy()->subMonths($m);
@@ -1916,26 +2984,32 @@ class DriverHomeController extends Controller
             $mLabel = $monthDate->format('M');
 
             $mAmount = 0.0;
-            $mTrips = 0;
-            foreach ($txQuery as $tx) {
-                if ($tx->created_at && $tx->created_at->format('Y-m') === $mStr) {
-                    $mAmount += (float) $tx->amount;
-                    $mTrips++;
+            $mUniqueTrips = [];
+            foreach ($earningEntries as $entry) {
+                $dt = $entry['created_at'];
+                if ($dt && $dt->format('Y-m') === $mStr) {
+                    $mAmount += (float) $entry['amount'];
+                    if ($entry['is_trip']) {
+                        $mUniqueTrips[$entry['trip_key']] = true;
+                    }
                 }
             }
             if ($mAmount > $maxAllTimeAmount) {
                 $maxAllTimeAmount = $mAmount;
             }
-            $totalAllTimeEarnings += $mAmount;
-            $totalAllTimeTrips += $mTrips;
+            if ($m <= 2) {
+                $recent3MonthsEarnings += $mAmount;
+            } else {
+                $prior3MonthsEarnings += $mAmount;
+            }
 
             $allTimeBarsData[] = [
                 'day_label'        => $mLabel,
                 'full_date'        => $monthDate->format('F Y'),
-                'amount'           => $mAmount,
+                'amount'           => round($mAmount, 3),
                 'amount_formatted' => 'KD ' . number_format($mAmount, 3),
                 'amount_short'     => number_format($mAmount, 0) . ' KD',
-                'trips_count'      => $mTrips,
+                'trips_count'      => count($mUniqueTrips),
                 'is_current'       => ($m === 0),
             ];
         }
@@ -1952,33 +3026,51 @@ class DriverHomeController extends Controller
             $allTimeBars[] = $ab;
         }
 
+        $allTimeUniqueTrips = [];
+        $totalAllTimeEarnings = 0.0;
+        foreach ($earningEntries as $entry) {
+            $totalAllTimeEarnings += (float) $entry['amount'];
+            if ($entry['is_trip']) {
+                $tKey = $entry['trip_key'];
+                $allTimeUniqueTrips[$tKey] = max((int) ($allTimeUniqueTrips[$tKey] ?? 0), (int) $entry['distance_km']);
+            }
+        }
+        $totalAllTimeTrips = count($allTimeUniqueTrips);
+        $totalAllTimeKm = array_sum($allTimeUniqueTrips);
+
         return [
             'this_week' => [
-                'title'        => 'Weekly earnings',
-                'date_range'   => $weekDateRange,
-                'growth_rate'  => '+100%',
-                'trips_count'  => $totalWeekTrips,
-                'km_driven'    => (string) ($totalWeekTrips * 100),
-                'avg_per_trip' => $totalWeekTrips > 0 ? (string) round($totalWeekEarnings / $totalWeekTrips) : '0',
-                'bars'         => $weekBars,
+                'title'          => 'Weekly earnings',
+                'date_range'     => $weekDateRange,
+                'growth_rate'    => $this->formatGrowthRate($totalWeekEarnings, $prevWeekEarnings),
+                'total_earnings' => round($totalWeekEarnings, 3),
+                'trips_count'    => $totalWeekTrips,
+                'km_driven'      => (string) $totalWeekKm,
+                'km_driven_num'  => $totalWeekKm,
+                'avg_per_trip'   => $totalWeekTrips > 0 ? (string) round($totalWeekEarnings / $totalWeekTrips) : '0',
+                'bars'           => $weekBars,
             ],
             'this_month' => [
-                'title'        => 'Monthly earnings',
-                'date_range'   => $monthDateRange,
-                'growth_rate'  => '+100%',
-                'trips_count'  => $totalMonthTrips,
-                'km_driven'    => (string) ($totalMonthTrips * 100),
-                'avg_per_trip' => $totalMonthTrips > 0 ? (string) round($totalMonthEarnings / $totalMonthTrips) : '0',
-                'bars'         => $monthBars,
+                'title'          => 'Monthly earnings',
+                'date_range'     => $monthDateRange,
+                'growth_rate'    => $this->formatGrowthRate($totalMonthEarnings, $prevMonthEarnings),
+                'total_earnings' => round($totalMonthEarnings, 3),
+                'trips_count'    => $totalMonthTrips,
+                'km_driven'      => (string) $totalMonthKm,
+                'km_driven_num'  => $totalMonthKm,
+                'avg_per_trip'   => $totalMonthTrips > 0 ? (string) round($totalMonthEarnings / $totalMonthTrips) : '0',
+                'bars'           => $monthBars,
             ],
             'all_time' => [
-                'title'        => 'All time earnings',
-                'date_range'   => $allTimeDateRange,
-                'growth_rate'  => '+100%',
-                'trips_count'  => $totalAllTimeTrips,
-                'km_driven'    => (string) ($totalAllTimeTrips * 100),
-                'avg_per_trip' => $totalAllTimeTrips > 0 ? (string) round($totalAllTimeEarnings / $totalAllTimeTrips) : '0',
-                'bars'         => $allTimeBars,
+                'title'          => 'All time earnings',
+                'date_range'     => $allTimeDateRange,
+                'growth_rate'    => $this->formatGrowthRate($recent3MonthsEarnings, $prior3MonthsEarnings),
+                'total_earnings' => round($totalAllTimeEarnings, 3),
+                'trips_count'    => $totalAllTimeTrips,
+                'km_driven'      => (string) $totalAllTimeKm,
+                'km_driven_num'  => $totalAllTimeKm,
+                'avg_per_trip'   => $totalAllTimeTrips > 0 ? (string) round($totalAllTimeEarnings / $totalAllTimeTrips) : '0',
+                'bars'           => $allTimeBars,
             ],
         ];
     }
@@ -2025,16 +3117,28 @@ class DriverHomeController extends Controller
             }
 
             $fromCity = 'Farwaniya';
+            $fromCityAr = 'الفروانية';
+            $fromCityUr = 'فروانیہ';
             $toCity = 'Dubai';
+            $toCityAr = 'دبي';
+            $toCityUr = 'دبئی';
             if ($order && $order->pickupCity) {
                 $fromCity = $order->pickupCity->name_en ?: $order->pickupCity->name_ar;
+                $fromCityAr = $order->pickupCity->name_ar ?: $fromCity;
+                $fromCityUr = $order->pickupCity->name_ur ?: $fromCity;
             } elseif ($trip && $trip->route && $trip->route->originCity) {
                 $fromCity = $trip->route->originCity->name_en;
+                $fromCityAr = $trip->route->originCity->name_ar ?: $fromCity;
+                $fromCityUr = $trip->route->originCity->name_ur ?: $fromCity;
             }
             if ($order && $order->dropoffCity) {
                 $toCity = $order->dropoffCity->name_en ?: $order->dropoffCity->name_ar;
+                $toCityAr = $order->dropoffCity->name_ar ?: $toCity;
+                $toCityUr = $order->dropoffCity->name_ur ?: $toCity;
             } elseif ($trip && $trip->route && $trip->route->destinationCity) {
                 $toCity = $trip->route->destinationCity->name_en;
+                $toCityAr = $trip->route->destinationCity->name_ar ?: $toCity;
+                $toCityUr = $trip->route->destinationCity->name_ur ?: $toCity;
             }
 
             $pricing = $this->resolveDriverTripPricing($trip, $order, $inv);
@@ -2046,38 +3150,63 @@ class DriverHomeController extends Controller
             $deliveredAt = ($pod && $pod->delivered_at) ? $pod->delivered_at : ($inv->completed_at ?: $inv->updated_at);
             $receiverName = ($pod && $pod->receiver_name) ? $pod->receiver_name : ($order && $order->arrival_contact_name ? $order->arrival_contact_name : 'Received on-site');
 
-            $weight = ($order && $order->weight)
-                ? number_format(floatval($order->weight), 0) . ' Kg'
-                : ($trip && $trip->total_weight_ton ? number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : '20,000 Kg');
-            $truckType = ($order && $order->truckType) ? $order->truckType->name_en : ($trip && $trip->truckType ? $trip->truckType->name_en : 'Tanker');
-            $cargoType = ($order && $order->shipmentType) ? $order->shipmentType->name_en : ($order && $order->shipment_name ? $order->shipment_name : 'General Cargo');
+            $weight = $this->formatWeightTons(
+                ($order && $order->weight) ? (float) $order->weight : null,
+                ($trip && $trip->total_weight_ton) ? (float) $trip->total_weight_ton : null,
+                20.0,
+                false
+            );
+            $truckModel = ($order && $order->truckType) ? $order->truckType : ($trip ? $trip->truckType : null);
+            $truckType = $truckModel ? $truckModel->name_en : 'Tanker';
+            $truckTypeAr = $truckModel ? ($truckModel->name_ar ?: $truckType) : 'صهريج';
+            $truckTypeUr = $truckModel ? ($truckModel->name_ur ?: $truckType) : 'ٹینکر';
+            $cargoModel = ($order && $order->shipmentType) ? $order->shipmentType : null;
+            $cargoType = $cargoModel ? $cargoModel->name_en : ($order && $order->shipment_name ? $order->shipment_name : 'General Cargo');
+            $cargoTypeAr = $cargoModel ? ($cargoModel->name_ar ?: $cargoType) : ($order && $order->shipment_name ? $order->shipment_name : 'بضائع عامة');
+            $cargoTypeUr = $cargoModel ? ($cargoModel->name_ur ?: $cargoType) : ($order && $order->shipment_name ? $order->shipment_name : 'عام سامان');
             $distInfo = $this->resolveTripDistance($order, $trip);
             $dist = $distInfo['distance'];
+            $custInfo = $this->resolveCustomerDisplayName($order, $trip);
 
             $list[] = [
-                'id'              => $order ? ('ORD-' . $order->id) : ('TRP-' . $trip->id),
-                'trip_id'         => $trip ? $trip->id : null,
-                'order_id'        => $order ? $order->id : null,
-                'order_number'    => $order ? $order->order_number : null,
-                'status_tag'      => 'Completed',
-                'order_status'    => 'delivered',
-                'posted_ago'      => $deliveredAt ? 'Delivered ' . $deliveredAt->diffForHumans() : 'Delivered recently',
-                'has_unread_dot'  => false,
-                'from_city'       => $fromCity,
-                'to_city'         => $toCity,
-                'price_kwd'       => $price,
-                'formatted_price' => 'KWD ' . number_format($price, 0),
-                'loading_date'    => $deliveredAt ? date('d M, H:i', strtotime($deliveredAt)) : 'Delivered',
-                'total_weight'    => 'Up to ' . $weight,
-                'truck_type'      => $truckType,
-                'note'            => $pod ? ('Received by: ' . $receiverName) : 'Completed delivery',
-                'cargo_type'      => $cargoType,
-                'distance'        => $dist,
-                'distance_km'     => $distInfo['km'],
-                'category'        => 'completed',
-                'state'           => 'completed',
-                'receiver_name'   => $pod ? $receiverName : null,
-                'has_pod'         => (bool) $pod,
+                'id'                  => $order ? ('ORD-' . $order->id) : ('TRP-' . $trip->id),
+                'trip_id'             => $trip ? $trip->id : null,
+                'order_id'            => $order ? $order->id : null,
+                'order_number'        => $order ? $order->order_number : null,
+                'status_tag'          => 'Completed',
+                'order_status'        => 'delivered',
+                'posted_ago'          => $deliveredAt ? 'Delivered ' . $deliveredAt->diffForHumans() : 'Delivered recently',
+                'has_unread_dot'      => false,
+                'from_city'           => $fromCity,
+                'from_city_en'        => $fromCity,
+                'from_city_ar'        => $fromCityAr,
+                'from_city_ur'        => $fromCityUr,
+                'to_city'             => $toCity,
+                'to_city_en'          => $toCity,
+                'to_city_ar'          => $toCityAr,
+                'to_city_ur'          => $toCityUr,
+                'price_kwd'           => $price,
+                'formatted_price'     => 'KWD ' . number_format($price, 0),
+                'loading_date'        => $deliveredAt ? date('d M, H:i', strtotime($deliveredAt)) : 'Delivered',
+                'total_weight'        => 'Up to ' . $weight,
+                'truck_type'          => $truckType,
+                'truck_type_en'       => $truckType,
+                'truck_type_ar'       => $truckTypeAr,
+                'truck_type_ur'       => $truckTypeUr,
+                'note'                => $pod ? ('Received by: ' . $receiverName) : 'Completed delivery',
+                'cargo_type'          => $cargoType,
+                'cargo_type_en'       => $cargoType,
+                'cargo_type_ar'       => $cargoTypeAr,
+                'cargo_type_ur'       => $cargoTypeUr,
+                'distance'            => $dist,
+                'distance_km'         => $distInfo['km'],
+                'category'            => 'completed',
+                'state'               => 'completed',
+                'receiver_name'       => $pod ? $receiverName : null,
+                'customer_name'       => $custInfo['display_name'],
+                'driver_payment_type' => $pricing['payment_type'],
+                'driver_payout_label' => $pricing['payout_label'],
+                'has_pod'             => (bool) $pod,
             ];
         }
 
@@ -2107,17 +3236,29 @@ class DriverHomeController extends Controller
             if ($trip) $seenTripIds[] = $trip->id;
 
             $fromCity = 'Farwaniya';
+            $fromCityAr = 'الفروانية';
+            $fromCityUr = 'فروانیہ';
             $toCity = 'Dubai';
+            $toCityAr = 'دبي';
+            $toCityUr = 'دبئی';
             if ($order->pickupCity) {
                 $fromCity = $order->pickupCity->name_en ?: $order->pickupCity->name_ar;
+                $fromCityAr = $order->pickupCity->name_ar ?: $fromCity;
+                $fromCityUr = $order->pickupCity->name_ur ?: $fromCity;
             } elseif ($trip && $trip->route && $trip->route->originCity) {
                 $fromCity = $trip->route->originCity->name_en;
+                $fromCityAr = $trip->route->originCity->name_ar ?: $fromCity;
+                $fromCityUr = $trip->route->originCity->name_ur ?: $fromCity;
             }
 
             if ($order->dropoffCity) {
                 $toCity = $order->dropoffCity->name_en ?: $order->dropoffCity->name_ar;
+                $toCityAr = $order->dropoffCity->name_ar ?: $toCity;
+                $toCityUr = $order->dropoffCity->name_ur ?: $toCity;
             } elseif ($trip && $trip->route && $trip->route->destinationCity) {
                 $toCity = $trip->route->destinationCity->name_en;
+                $toCityAr = $trip->route->destinationCity->name_ar ?: $toCity;
+                $toCityUr = $trip->route->destinationCity->name_ur ?: $toCity;
             }
 
             $pricing = $this->resolveDriverTripPricing($trip, $order);
@@ -2126,36 +3267,64 @@ class DriverHomeController extends Controller
             $deliveredAt = ($pod && $pod->delivered_at) ? $pod->delivered_at : $order->updated_at;
             $receiverName = ($pod && $pod->receiver_name) ? $pod->receiver_name : ($order->arrival_contact_name ?: 'Received on-site');
 
-            $weight = $order->weight ? number_format(floatval($order->weight), 0) . ' Kg' : ($trip && $trip->total_weight_ton ? number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : '100,000 Kg');
-            $truckType = ($order->truckType) ? $order->truckType->name_en : ($trip && $trip->truckType ? $trip->truckType->name_en : 'Tanker');
-            $cargoType = ($order->shipmentType) ? $order->shipmentType->name_en : ($order->shipment_name ?: 'General Cargo');
+            $weight = $this->formatWeightTons(
+                $order->weight ? (float) $order->weight : null,
+                ($trip && $trip->total_weight_ton) ? (float) $trip->total_weight_ton : null,
+                20.0,
+                false
+            );
+            $truckModel = $order->truckType ?: ($trip ? $trip->truckType : null);
+            $truckType = $truckModel ? $truckModel->name_en : 'Tanker';
+            $truckTypeAr = $truckModel ? ($truckModel->name_ar ?: $truckType) : 'صهريج';
+            $truckTypeUr = $truckModel ? ($truckModel->name_ur ?: $truckType) : 'ٹینکر';
+            $cargoModel = $order->shipmentType ?: null;
+            $cargoType = $cargoModel ? $cargoModel->name_en : ($order->shipment_name ?: 'General Cargo');
+            $cargoTypeAr = $cargoModel ? ($cargoModel->name_ar ?: $cargoType) : ($order->shipment_name ?: 'بضائع عامة');
+            $cargoTypeUr = $cargoModel ? ($cargoModel->name_ur ?: $cargoType) : ($order->shipment_name ?: 'عام سامان');
             $distInfo = $this->resolveTripDistance($order, $trip);
             $dist = $distInfo['distance'];
+            $orderPricing = $this->resolveDriverTripPricing($trip, $order);
+            $custInfo = $this->resolveCustomerDisplayName($order, $trip);
 
             $list[] = [
-                'id'              => 'TRP-' . ($trip ? $trip->id : $order->id),
-                'trip_id'         => $trip ? $trip->id : null,
-                'order_id'        => $order->id,
-                'order_number'    => $order->order_number,
-                'status_tag'      => 'Completed',
-                'order_status'    => 'delivered',
-                'posted_ago'      => $deliveredAt ? 'Delivered ' . $deliveredAt->diffForHumans() : 'Delivered recently',
-                'has_unread_dot'  => false,
-                'from_city'       => $fromCity,
-                'to_city'         => $toCity,
-                'price_kwd'       => $price,
-                'formatted_price' => 'KWD ' . number_format($price, 0),
-                'loading_date'    => $deliveredAt ? date('d M, H:i', strtotime($deliveredAt)) : 'Delivered',
-                'total_weight'    => 'Up to ' . $weight,
-                'truck_type'      => $truckType,
-                'note'            => 'Received by: ' . $receiverName,
-                'cargo_type'      => $cargoType,
-                'distance'        => $dist,
-                'distance_km'     => $distInfo['km'],
-                'category'        => 'completed',
-                'state'           => 'completed',
-                'receiver_name'   => $receiverName,
-                'has_pod'         => $pod ? true : false,
+                'id'                  => 'ORD-' . $order->id,
+                'trip_id'             => $trip ? $trip->id : null,
+                'order_id'            => $order->id,
+                'order_number'        => $order->order_number,
+                'status_tag'          => 'Completed',
+                'order_status'        => 'delivered',
+                'posted_ago'          => $deliveredAt ? 'Delivered ' . $deliveredAt->diffForHumans() : 'Delivered recently',
+                'has_unread_dot'      => false,
+                'from_city'           => $fromCity,
+                'from_city_en'        => $fromCity,
+                'from_city_ar'        => $fromCityAr,
+                'from_city_ur'        => $fromCityUr,
+                'to_city'             => $toCity,
+                'to_city_en'          => $toCity,
+                'to_city_ar'          => $toCityAr,
+                'to_city_ur'          => $toCityUr,
+                'price_kwd'           => $price,
+                'formatted_price'     => 'KWD ' . number_format($price, 0),
+                'loading_date'        => $deliveredAt ? date('d M, H:i', strtotime($deliveredAt)) : 'Delivered',
+                'total_weight'        => 'Up to ' . $weight,
+                'truck_type'          => $truckType,
+                'truck_type_en'       => $truckType,
+                'truck_type_ar'       => $truckTypeAr,
+                'truck_type_ur'       => $truckTypeUr,
+                'note'                => 'Received by: ' . $receiverName,
+                'cargo_type'          => $cargoType,
+                'cargo_type_en'       => $cargoType,
+                'cargo_type_ar'       => $cargoTypeAr,
+                'cargo_type_ur'       => $cargoTypeUr,
+                'distance'            => $dist,
+                'distance_km'         => $distInfo['km'],
+                'category'            => 'completed',
+                'state'               => 'completed',
+                'receiver_name'       => $receiverName,
+                'customer_name'       => $custInfo['display_name'],
+                'driver_payment_type' => $orderPricing['payment_type'],
+                'driver_payout_label' => $orderPricing['payout_label'],
+                'has_pod'             => $pod ? true : false,
             ];
         }
 
@@ -2184,33 +3353,59 @@ class DriverHomeController extends Controller
             $seenTripIds[] = $trip->id;
 
             $fromCity = ($trip->route && $trip->route->originCity) ? $trip->route->originCity->name_en : 'Kuwait City';
+            $fromCityAr = ($trip->route && $trip->route->originCity && $trip->route->originCity->name_ar) ? $trip->route->originCity->name_ar : ($fromCity === 'Kuwait City' ? 'مدينة الكويت' : $fromCity);
+            $fromCityUr = ($trip->route && $trip->route->originCity && $trip->route->originCity->name_ur) ? $trip->route->originCity->name_ur : ($fromCity === 'Kuwait City' ? 'کویت سٹی' : $fromCity);
             $toCity = ($trip->route && $trip->route->destinationCity) ? $trip->route->destinationCity->name_en : 'Dammam';
-            $price = floatval($inv->offered_price ?: $trip->price);
-            $dist = ($trip->route && $trip->route->estimated_distance) ? number_format($trip->route->estimated_distance, 0) . ' km' : '472 km';
+            $toCityAr = ($trip->route && $trip->route->destinationCity && $trip->route->destinationCity->name_ar) ? $trip->route->destinationCity->name_ar : ($toCity === 'Dammam' ? 'الدمام' : $toCity);
+            $toCityUr = ($trip->route && $trip->route->destinationCity && $trip->route->destinationCity->name_ur) ? $trip->route->destinationCity->name_ur : ($toCity === 'Dammam' ? 'دمام' : $toCity);
+            $invPricing = $this->resolveDriverTripPricing($trip, $inv->scheduledTripOrder ?? null, $inv);
+            $price = (float) $invPricing['driver_price'];
+            $distInfo = $this->resolveTripDistance($inv->scheduledTripOrder ?? null, $trip);
+            $dist = $distInfo['distance'];
+            $custInfo = $this->resolveCustomerDisplayName($inv->scheduledTripOrder ?? null, $trip);
+            $truckType = $trip->truckType ? $trip->truckType->name_en : 'Flatbed';
+            $truckTypeAr = ($trip->truckType && $trip->truckType->name_ar) ? $trip->truckType->name_ar : ($truckType === 'Flatbed' ? 'سطحة' : $truckType);
+            $truckTypeUr = ($trip->truckType && $trip->truckType->name_ur) ? $trip->truckType->name_ur : ($truckType === 'Flatbed' ? 'فلیٹ بیڈ' : $truckType);
 
             $list[] = [
-                'id'              => 'TRP-' . $trip->id,
-                'trip_id'         => $trip->id,
-                'order_id'        => null,
-                'order_number'    => null,
-                'status_tag'      => 'Completed',
-                'order_status'    => 'delivered',
-                'posted_ago'      => $inv->updated_at ? 'Delivered ' . $inv->updated_at->diffForHumans() : 'Delivered',
-                'has_unread_dot'  => false,
-                'from_city'       => $fromCity,
-                'to_city'         => $toCity,
-                'price_kwd'       => $price,
-                'formatted_price' => 'KWD ' . number_format($price, 0),
-                'loading_date'    => $inv->updated_at ? date('d M, H:i', strtotime($inv->updated_at)) : 'Delivered',
-                'total_weight'    => 'Up to 20,000 Kg',
-                'truck_type'      => $trip->truckType ? $trip->truckType->name_en : 'Flatbed',
-                'note'            => 'Completed delivery',
-                'cargo_type'      => 'General cargo',
-                'distance'        => $dist,
-                'category'        => 'completed',
-                'state'           => 'completed',
-                'receiver_name'   => null,
-                'has_pod'         => false,
+                'id'                  => 'TRP-' . $trip->id,
+                'trip_id'             => $trip->id,
+                'order_id'            => null,
+                'order_number'        => null,
+                'status_tag'          => 'Completed',
+                'order_status'        => 'delivered',
+                'posted_ago'          => $inv->updated_at ? 'Delivered ' . $inv->updated_at->diffForHumans() : 'Delivered',
+                'has_unread_dot'      => false,
+                'from_city'           => $fromCity,
+                'from_city_en'        => $fromCity,
+                'from_city_ar'        => $fromCityAr,
+                'from_city_ur'        => $fromCityUr,
+                'to_city'             => $toCity,
+                'to_city_en'          => $toCity,
+                'to_city_ar'          => $toCityAr,
+                'to_city_ur'          => $toCityUr,
+                'price_kwd'           => $price,
+                'formatted_price'     => 'KWD ' . number_format($price, 0),
+                'loading_date'        => $inv->updated_at ? date('d M, H:i', strtotime($inv->updated_at)) : 'Delivered',
+                'total_weight'        => $this->formatWeightTons(null, $trip->total_weight_ton ? (float) $trip->total_weight_ton : null, 20.0, true),
+                'truck_type'          => $truckType,
+                'truck_type_en'       => $truckType,
+                'truck_type_ar'       => $truckTypeAr,
+                'truck_type_ur'       => $truckTypeUr,
+                'note'                => 'Completed delivery',
+                'cargo_type'          => 'General cargo',
+                'cargo_type_en'       => 'General cargo',
+                'cargo_type_ar'       => 'بضائع عامة',
+                'cargo_type_ur'       => 'عام سامان',
+                'distance'            => $dist,
+                'distance_km'         => $distInfo['km'],
+                'category'            => 'completed',
+                'state'               => 'completed',
+                'receiver_name'       => null,
+                'customer_name'       => $custInfo['display_name'],
+                'driver_payment_type' => $invPricing['payment_type'],
+                'driver_payout_label' => $invPricing['payout_label'],
+                'has_pod'             => false,
             ];
         }
 
@@ -2230,33 +3425,131 @@ class DriverHomeController extends Controller
 
         foreach ($directTrips as $trip) {
             $fromCity = ($trip->route && $trip->route->originCity) ? $trip->route->originCity->name_en : 'Kuwait City';
+            $fromCityAr = ($trip->route && $trip->route->originCity && $trip->route->originCity->name_ar) ? $trip->route->originCity->name_ar : ($fromCity === 'Kuwait City' ? 'مدينة الكويت' : $fromCity);
+            $fromCityUr = ($trip->route && $trip->route->originCity && $trip->route->originCity->name_ur) ? $trip->route->originCity->name_ur : ($fromCity === 'Kuwait City' ? 'کویت سٹی' : $fromCity);
             $toCity = ($trip->route && $trip->route->destinationCity) ? $trip->route->destinationCity->name_en : 'Dammam';
-            $price = floatval($trip->price);
-            $dist = ($trip->route && $trip->route->estimated_distance) ? number_format($trip->route->estimated_distance, 0) . ' km' : '472 km';
+            $toCityAr = ($trip->route && $trip->route->destinationCity && $trip->route->destinationCity->name_ar) ? $trip->route->destinationCity->name_ar : ($toCity === 'Dammam' ? 'الدمام' : $toCity);
+            $toCityUr = ($trip->route && $trip->route->destinationCity && $trip->route->destinationCity->name_ur) ? $trip->route->destinationCity->name_ur : ($toCity === 'Dammam' ? 'دمام' : $toCity);
+            $tripPricing = $this->resolveDriverTripPricing($trip);
+            $price = (float) $tripPricing['driver_price'];
+            $distInfo = $this->resolveTripDistance(null, $trip);
+            $dist = $distInfo['distance'];
+            $custInfo = $this->resolveCustomerDisplayName(null, $trip);
+            $truckType = $trip->truckType ? $trip->truckType->name_en : 'Flatbed';
+            $truckTypeAr = ($trip->truckType && $trip->truckType->name_ar) ? $trip->truckType->name_ar : ($truckType === 'Flatbed' ? 'سطحة' : $truckType);
+            $truckTypeUr = ($trip->truckType && $trip->truckType->name_ur) ? $trip->truckType->name_ur : ($truckType === 'Flatbed' ? 'فلیٹ بیڈ' : $truckType);
 
             $list[] = [
-                'id'              => 'TRP-' . $trip->id,
-                'trip_id'         => $trip->id,
-                'order_id'        => null,
-                'order_number'    => null,
-                'status_tag'      => 'Completed',
-                'order_status'    => 'delivered',
-                'posted_ago'      => $trip->updated_at ? 'Delivered ' . $trip->updated_at->diffForHumans() : 'Delivered',
-                'has_unread_dot'  => false,
-                'from_city'       => $fromCity,
-                'to_city'         => $toCity,
-                'price_kwd'       => $price,
-                'formatted_price' => 'KWD ' . number_format($price, 0),
-                'loading_date'    => $trip->updated_at ? date('d M, H:i', strtotime($trip->updated_at)) : 'Delivered',
-                'total_weight'    => $trip->total_weight_ton ? 'Up to ' . number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : 'Up to 20,000 Kg',
-                'truck_type'      => $trip->truckType ? $trip->truckType->name_en : 'Flatbed',
-                'note'            => 'Completed delivery',
-                'cargo_type'      => 'General cargo',
-                'distance'        => $dist,
-                'category'        => 'completed',
-                'state'           => 'completed',
-                'receiver_name'   => null,
-                'has_pod'         => ProofOfDelivery::where('scheduled_trip_id', $trip->id)->where('driver_id', $driverId)->exists(),
+                'id'                  => 'TRP-' . $trip->id,
+                'trip_id'             => $trip->id,
+                'order_id'            => null,
+                'order_number'        => null,
+                'status_tag'          => 'Completed',
+                'order_status'        => 'delivered',
+                'posted_ago'          => $trip->updated_at ? 'Delivered ' . $trip->updated_at->diffForHumans() : 'Delivered',
+                'has_unread_dot'      => false,
+                'from_city'           => $fromCity,
+                'from_city_en'        => $fromCity,
+                'from_city_ar'        => $fromCityAr,
+                'from_city_ur'        => $fromCityUr,
+                'to_city'             => $toCity,
+                'to_city_en'          => $toCity,
+                'to_city_ar'          => $toCityAr,
+                'to_city_ur'          => $toCityUr,
+                'price_kwd'           => $price,
+                'formatted_price'     => 'KWD ' . number_format($price, 0),
+                'loading_date'        => $trip->updated_at ? date('d M, H:i', strtotime($trip->updated_at)) : 'Delivered',
+                'total_weight'        => $this->formatWeightTons(null, $trip->total_weight_ton ? (float) $trip->total_weight_ton : null, 20.0, true),
+                'truck_type'          => $truckType,
+                'truck_type_en'       => $truckType,
+                'truck_type_ar'       => $truckTypeAr,
+                'truck_type_ur'       => $truckTypeUr,
+                'note'                => 'Completed delivery',
+                'cargo_type'          => 'General cargo',
+                'cargo_type_en'       => 'General cargo',
+                'cargo_type_ar'       => 'بضائع عامة',
+                'cargo_type_ur'       => 'عام سامان',
+                'distance'            => $dist,
+                'distance_km'         => $distInfo['km'],
+                'category'            => 'completed',
+                'state'               => 'completed',
+                'receiver_name'       => null,
+                'customer_name'       => $custInfo['display_name'],
+                'driver_payment_type' => $tripPricing['payment_type'],
+                'driver_payout_label' => $tripPricing['payout_label'],
+                'has_pod'             => ProofOfDelivery::where('scheduled_trip_id', $trip->id)->where('driver_id', $driverId)->exists(),
+            ];
+        }
+
+        // 4. Delivered general shipments assigned to this driver
+        $deliveredShipments = Shipment::with([
+            'pickupCity',
+            'dropoffCity',
+            'truckType',
+            'shipmentType',
+            'customer.companyProfile',
+        ])
+            ->where('driver_id', $driverId)
+            ->where('status', 'delivered')
+            ->latest('updated_at')
+            ->get();
+
+        foreach ($deliveredShipments as $sh) {
+            $fromCity = $sh->pickupCity ? ($sh->pickupCity->name_en ?: $sh->pickupCity->name_ar) : '';
+            $fromCityAr = $sh->pickupCity ? ($sh->pickupCity->name_ar ?: $fromCity) : $fromCity;
+            $fromCityUr = $sh->pickupCity ? ($sh->pickupCity->name_ur ?: $fromCity) : $fromCity;
+            $toCity = $sh->dropoffCity ? ($sh->dropoffCity->name_en ?: $sh->dropoffCity->name_ar) : '';
+            $toCityAr = $sh->dropoffCity ? ($sh->dropoffCity->name_ar ?: $toCity) : $toCity;
+            $toCityUr = $sh->dropoffCity ? ($sh->dropoffCity->name_ur ?: $toCity) : $toCity;
+            $price = (float) ($sh->driver_cost ?: $sh->initial_price ?: 0);
+            $distInfo = $this->resolveTripDistance(null, null, $sh);
+            $custInfo = $this->resolveCustomerDisplayName(null, null, $sh);
+            $truckType = $sh->truckType ? $sh->truckType->name_en : '';
+            $truckTypeAr = $sh->truckType ? ($sh->truckType->name_ar ?: $truckType) : $truckType;
+            $truckTypeUr = $sh->truckType ? ($sh->truckType->name_ur ?: $truckType) : $truckType;
+            $cargoType = $sh->shipmentType ? $sh->shipmentType->name_en : ($sh->shipment_name ?: 'General Cargo');
+            $cargoTypeAr = $sh->shipmentType ? ($sh->shipmentType->name_ar ?: $cargoType) : ($sh->shipment_name ?: 'بضائع عامة');
+            $cargoTypeUr = $sh->shipmentType ? ($sh->shipmentType->name_ur ?: $cargoType) : ($sh->shipment_name ?: 'عام سامان');
+
+            $list[] = [
+                'id'                  => 'SHP-' . $sh->id,
+                'trip_id'             => null,
+                'order_id'            => null,
+                'order_number'        => $sh->tracking_number ?: ('SHP-' . $sh->id),
+                'status_tag'          => 'Completed',
+                'order_status'        => 'delivered',
+                'posted_ago'          => $sh->updated_at ? 'Delivered ' . $sh->updated_at->diffForHumans() : 'Delivered',
+                'has_unread_dot'      => false,
+                'from_city'           => $fromCity,
+                'from_city_en'        => $fromCity,
+                'from_city_ar'        => $fromCityAr,
+                'from_city_ur'        => $fromCityUr,
+                'to_city'             => $toCity,
+                'to_city_en'          => $toCity,
+                'to_city_ar'          => $toCityAr,
+                'to_city_ur'          => $toCityUr,
+                'price_kwd'           => $price,
+                'formatted_price'     => 'KWD ' . number_format($price, 0),
+                'loading_date'        => $sh->updated_at ? date('d M, H:i', strtotime($sh->updated_at)) : 'Delivered',
+                'total_weight'        => '',
+                'truck_type'          => $truckType,
+                'truck_type_en'       => $truckType,
+                'truck_type_ar'       => $truckTypeAr,
+                'truck_type_ur'       => $truckTypeUr,
+                'note'                => 'Completed delivery',
+                'cargo_type'          => $cargoType,
+                'cargo_type_en'       => $cargoType,
+                'cargo_type_ar'       => $cargoTypeAr,
+                'cargo_type_ur'       => $cargoTypeUr,
+                'distance'            => $distInfo['distance'],
+                'distance_km'         => $distInfo['km'],
+                'category'            => 'completed',
+                'state'               => 'completed',
+                'receiver_name'       => null,
+                'customer_name'       => $custInfo['display_name'],
+                'driver_payment_type' => 'full_after',
+                'driver_payout_label' => '100% upon delivery completion',
+                'has_pod'             => ProofOfDelivery::where('shipment_id', $sh->id)->where('driver_id', $driverId)->exists(),
             ];
         }
 
@@ -2270,7 +3563,7 @@ class DriverHomeController extends Controller
     {
         $driverId = (int) $this->resolveDriverId($request);
         $countryFilter = $this->resolveDriverCountryFilter($request);
-        [$driverTruckTypeId] = $this->resolveDriverTruckFilters($driverId);
+        [$driverTruckTypeId, $driverTruckSubTypeId] = $this->resolveDriverTruckFilters($driverId);
         $buckets = $this->getDriverRequestBuckets($driverId, $countryFilter);
         $invitations = $buckets['invitations'];
         $matchingOrders = $buckets['matchingOrders'];
@@ -2288,47 +3581,56 @@ class DriverHomeController extends Controller
                 $seenTripIds[] = $trip->id;
             }
 
-            $originCity = $order && $order->pickupCity 
-                ? $order->pickupCity->name_en 
-                : ($trip && $trip->route && $trip->route->originCity ? $trip->route->originCity->name_en : 'Kuwait City');
+            $originCityModel = ($order && $order->pickupCity) ? $order->pickupCity : ($trip && $trip->route ? $trip->route->originCity : null);
+            $originCity = $originCityModel ? $originCityModel->name_en : 'Kuwait City';
+            $originCityAr = $originCityModel ? ($originCityModel->name_ar ?: $originCity) : 'مدينة الكويت';
+            $originCityUr = $originCityModel ? ($originCityModel->name_ur ?: $originCity) : 'کویت سٹی';
 
-            $destCity   = $order && $order->dropoffCity 
-                ? $order->dropoffCity->name_en 
-                : ($trip && $trip->route && $trip->route->destinationCity ? $trip->route->destinationCity->name_en : 'Dammam');
+            $destCityModel = ($order && $order->dropoffCity) ? $order->dropoffCity : ($trip && $trip->route ? $trip->route->destinationCity : null);
+            $destCity = $destCityModel ? $destCityModel->name_en : 'Dammam';
+            $destCityAr = $destCityModel ? ($destCityModel->name_ar ?: $destCity) : 'الدمام';
+            $destCityUr = $destCityModel ? ($destCityModel->name_ur ?: $destCity) : 'دمام';
 
-            $originCountryName = $order && $order->pickupCountry
-                ? $order->pickupCountry->name_en
-                : ($trip && $trip->route && $trip->route->originCountry ? $trip->route->originCountry->name_en : 'Kuwait');
-            $destCountryName = $order && $order->dropoffCountry
-                ? $order->dropoffCountry->name_en
-                : ($trip && $trip->route && $trip->route->destinationCountry ? $trip->route->destinationCountry->name_en : 'Saudi Arabia');
+            $originCountryModel = ($order && $order->pickupCountry) ? $order->pickupCountry : ($trip && $trip->route ? $trip->route->originCountry : null);
+            $originCountryName = $originCountryModel ? $originCountryModel->name_en : 'Kuwait';
+            $originCountryAr = $originCountryModel ? ($originCountryModel->name_ar ?: $originCountryName) : 'الكويت';
+            $originCountryUr = $originCountryModel ? ($originCountryModel->name_ur ?: $originCountryName) : 'کویت';
+
+            $destCountryModel = ($order && $order->dropoffCountry) ? $order->dropoffCountry : ($trip && $trip->route ? $trip->route->destinationCountry : null);
+            $destCountryName = $destCountryModel ? $destCountryModel->name_en : 'Saudi Arabia';
+            $destCountryAr = $destCountryModel ? ($destCountryModel->name_ar ?: $destCountryName) : 'المملكة العربية السعودية';
+            $destCountryUr = $destCountryModel ? ($destCountryModel->name_ur ?: $destCountryName) : 'سعودی عرب';
 
             // Strictly separate driver per-truck payout ONLY! Never customer total_price.
             $pricing = $this->resolveDriverTripPricing($trip, $order, $inv);
             $fleet = $this->getOrderFleetStats($order, $trip);
             $price = (float) $pricing['driver_price'];
 
-            $weight     = $order && $order->weight 
-                ? number_format($order->weight, 0) . ' Kg' 
-                : ($trip && $trip->total_weight_ton ? 'Up to ' . number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : 'Up to 20,000 Kg');
+            $weight     = $this->formatWeightTons(
+                ($order && $order->weight) ? (float) $order->weight : null,
+                ($trip && $trip->total_weight_ton) ? (float) $trip->total_weight_ton : null,
+                20.0,
+                true
+            );
 
-            $truckType  = $order && $order->truckType 
-                ? $order->truckType->name_en 
-                : ($trip && $trip->truckType ? $trip->truckType->name_en : 'Flatbed');
+            $truckModel = ($order && $order->truckType) ? $order->truckType : ($trip ? $trip->truckType : null);
+            $truckType = $truckModel ? $truckModel->name_en : 'Flatbed';
+            $truckTypeAr = $truckModel ? ($truckModel->name_ar ?: $truckType) : 'سطحة';
+            $truckTypeUr = $truckModel ? ($truckModel->name_ur ?: $truckType) : 'فلیٹ بیڈ';
 
-            $cargoType  = $order && $order->shipmentType 
-                ? $order->shipmentType->name_en 
-                : ($trip && $trip->shipmentType ? $trip->shipmentType->name_en : 'General cargo');
+            $cargoModel = ($order && $order->shipmentType) ? $order->shipmentType : ($trip ? $trip->shipmentType : null);
+            $cargoType = $cargoModel ? $cargoModel->name_en : 'General cargo';
+            $cargoTypeAr = $cargoModel ? ($cargoModel->name_ar ?: $cargoType) : 'بضائع عامة';
+            $cargoTypeUr = $cargoModel ? ($cargoModel->name_ur ?: $cargoType) : 'عام سامان';
 
-            $distance   = $trip && $trip->route && $trip->route->estimated_distance 
-                ? number_format($trip->route->estimated_distance, 0) . ' km' 
-                : '472 km';
+            $distInfo   = $this->resolveTripDistance($order, $trip);
+            $distance   = $distInfo['distance'];
 
-            $dateStr    = $order && $order->loading_date 
+            $dateStr    = $order && $order->loading_date
                 ? date('d M', strtotime($order->loading_date)) . ($order->loading_time ? ', ' . substr($order->loading_time, 0, 5) : '')
-                : ($trip && $trip->trip_date ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '') : '16 Jul, 14:00');
+                : ($trip && $trip->trip_date ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '') : '');
 
-            $note       = $order && $order->notes ? $order->notes : ($trip && $trip->notes ? $trip->notes : 'Quick loading');
+            $note       = $order && $order->notes ? $order->notes : ($trip && $trip->notes ? $trip->notes : '');
 
             $tripDateTimestamp = $order && $order->loading_date 
                 ? strtotime($order->loading_date) 
@@ -2345,17 +3647,41 @@ class DriverHomeController extends Controller
                 'posted_ago'           => 'Posted ' . $inv->created_at->diffForHumans(null, true) . ' ago',
                 'has_unread_dot'       => true,
                 'from_city'            => $originCity,
+                'from_city_en'         => $originCity,
+                'from_city_ar'         => $originCityAr,
+                'from_city_ur'         => $originCityUr,
                 'to_city'              => $destCity,
+                'to_city_en'           => $destCity,
+                'to_city_ar'           => $destCityAr,
+                'to_city_ur'           => $destCityUr,
                 'from_country'         => $originCountryName,
+                'from_country_en'      => $originCountryName,
+                'from_country_ar'      => $originCountryAr,
+                'from_country_ur'      => $originCountryUr,
                 'to_country'           => $destCountryName,
+                'to_country_en'        => $destCountryName,
+                'to_country_ar'        => $destCountryAr,
+                'to_country_ur'        => $destCountryUr,
                 'origin_country'       => $originCountryName,
+                'origin_country_en'    => $originCountryName,
+                'origin_country_ar'    => $originCountryAr,
+                'origin_country_ur'    => $originCountryUr,
                 'destination_country'  => $destCountryName,
+                'destination_country_en' => $destCountryName,
+                'destination_country_ar' => $destCountryAr,
+                'destination_country_ur' => $destCountryUr,
                 'price_kwd'            => $price,
                 'loading_date'         => $dateStr,
                 'total_weight'         => $weight,
                 'truck_type'           => $truckType,
+                'truck_type_en'        => $truckType,
+                'truck_type_ar'        => $truckTypeAr,
+                'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
                 'cargo_type'           => $cargoType,
+                'cargo_type_en'        => $cargoType,
+                'cargo_type_ar'        => $cargoTypeAr,
+                'cargo_type_ur'        => $cargoTypeUr,
                 'distance'             => $distance,
                 'category'             => $category,
                 'state'                => 'pending',
@@ -2376,36 +3702,49 @@ class DriverHomeController extends Controller
                 $seenTripIds[] = $trip->id;
             }
 
-            $originCity = $ord->pickupCity
-                ? ($ord->pickupCity->name_en ?: $ord->pickupCity->name_ar)
-                : ($trip && $trip->route && $trip->route->originCity ? $trip->route->originCity->name_en : 'Kuwait City');
-            $destCity = $ord->dropoffCity
-                ? ($ord->dropoffCity->name_en ?: $ord->dropoffCity->name_ar)
-                : ($trip && $trip->route && $trip->route->destinationCity ? $trip->route->destinationCity->name_en : 'Dammam');
+            $originCityModel = $ord->pickupCity ?: ($trip && $trip->route ? $trip->route->originCity : null);
+            $originCity = $originCityModel ? ($originCityModel->name_en ?: $originCityModel->name_ar) : 'Kuwait City';
+            $originCityAr = $originCityModel ? ($originCityModel->name_ar ?: $originCity) : 'مدينة الكويت';
+            $originCityUr = $originCityModel ? ($originCityModel->name_ur ?: $originCity) : 'کویت سٹی';
+
+            $destCityModel = $ord->dropoffCity ?: ($trip && $trip->route ? $trip->route->destinationCity : null);
+            $destCity = $destCityModel ? ($destCityModel->name_en ?: $destCityModel->name_ar) : 'Dammam';
+            $destCityAr = $destCityModel ? ($destCityModel->name_ar ?: $destCity) : 'الدمام';
+            $destCityUr = $destCityModel ? ($destCityModel->name_ur ?: $destCity) : 'دمام';
+
             [, $ordOriginCountry] = $this->resolveOrderOriginCountry($ord);
             $originCountryName = $ordOriginCountry ? $ordOriginCountry->name_en : 'Kuwait';
-            $destCountryName = $ord->dropoffCountry
-                ? $ord->dropoffCountry->name_en
-                : ($trip && $trip->route && $trip->route->destinationCountry ? $trip->route->destinationCountry->name_en : 'Saudi Arabia');
+            $originCountryAr = $ordOriginCountry ? ($ordOriginCountry->name_ar ?: $originCountryName) : 'الكويت';
+            $originCountryUr = $ordOriginCountry ? ($ordOriginCountry->name_ur ?: $originCountryName) : 'کویت';
+
+            $destCountryModel = $ord->dropoffCountry ?: ($trip && $trip->route ? $trip->route->destinationCountry : null);
+            $destCountryName = $destCountryModel ? $destCountryModel->name_en : 'Saudi Arabia';
+            $destCountryAr = $destCountryModel ? ($destCountryModel->name_ar ?: $destCountryName) : 'المملكة العربية السعودية';
+            $destCountryUr = $destCountryModel ? ($destCountryModel->name_ur ?: $destCountryName) : 'سعودی عرب';
+
             $pricing = $this->resolveDriverTripPricing($trip, $ord);
             $fleet = $this->getOrderFleetStats($ord, $trip);
             $price = (float) $pricing['driver_price'];
-            $weight = $ord->weight
-                ? number_format($ord->weight, 0) . ' Kg'
-                : ($trip && $trip->total_weight_ton ? 'Up to ' . number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : 'Up to 20,000 Kg');
-            $truckType = $ord->truckType
-                ? $ord->truckType->name_en
-                : ($trip && $trip->truckType ? $trip->truckType->name_en : 'Truck');
-            $cargoType = $ord->shipmentType
-                ? $ord->shipmentType->name_en
-                : ($trip && $trip->shipmentType ? $trip->shipmentType->name_en : 'General cargo');
-            $distance = $trip && $trip->route && $trip->route->estimated_distance
-                ? number_format($trip->route->estimated_distance, 0) . ' km'
-                : '472 km';
+            $weight = $this->formatWeightTons(
+                $ord->weight ? (float) $ord->weight : null,
+                ($trip && $trip->total_weight_ton) ? (float) $trip->total_weight_ton : null,
+                20.0,
+                true
+            );
+            $truckModel = $ord->truckType ?: ($trip ? $trip->truckType : null);
+            $truckType = $truckModel ? $truckModel->name_en : 'Truck';
+            $truckTypeAr = $truckModel ? ($truckModel->name_ar ?: $truckType) : 'شاحنة';
+            $truckTypeUr = $truckModel ? ($truckModel->name_ur ?: $truckType) : 'ٹرک';
+            $cargoModel = $ord->shipmentType ?: ($trip ? $trip->shipmentType : null);
+            $cargoType = $cargoModel ? $cargoModel->name_en : 'General cargo';
+            $cargoTypeAr = $cargoModel ? ($cargoModel->name_ar ?: $cargoType) : 'بضائع عامة';
+            $cargoTypeUr = $cargoModel ? ($cargoModel->name_ur ?: $cargoType) : 'عام سامان';
+            $distInfo = $this->resolveTripDistance($ord, $trip);
+            $distance = $distInfo['distance'];
             $dateStr = $ord->loading_date
                 ? date('d M', strtotime($ord->loading_date)) . ($ord->loading_time ? ', ' . substr($ord->loading_time, 0, 5) : '')
-                : ($trip && $trip->trip_date ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '') : 'Available now');
-            $note = $ord->notes ?: ($ord->goods_description ?: ($trip && $trip->notes ? $trip->notes : 'Scheduled cargo order'));
+                : ($trip && $trip->trip_date ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '') : '');
+            $note = $ord->notes ?: ($ord->goods_description ?: ($trip && $trip->notes ? $trip->notes : ''));
             $tripDateTimestamp = $ord->loading_date
                 ? strtotime($ord->loading_date)
                 : ($trip && $trip->trip_date ? strtotime($trip->trip_date) : time());
@@ -2420,17 +3759,41 @@ class DriverHomeController extends Controller
                 'posted_ago'           => $ord->created_at ? 'Posted ' . $ord->created_at->diffForHumans(null, true) . ' ago' : 'Posted recently',
                 'has_unread_dot'       => true,
                 'from_city'            => $originCity,
+                'from_city_en'         => $originCity,
+                'from_city_ar'         => $originCityAr,
+                'from_city_ur'         => $originCityUr,
                 'to_city'              => $destCity,
+                'to_city_en'           => $destCity,
+                'to_city_ar'           => $destCityAr,
+                'to_city_ur'           => $destCityUr,
                 'from_country'         => $originCountryName,
+                'from_country_en'      => $originCountryName,
+                'from_country_ar'      => $originCountryAr,
+                'from_country_ur'      => $originCountryUr,
                 'to_country'           => $destCountryName,
+                'to_country_en'        => $destCountryName,
+                'to_country_ar'        => $destCountryAr,
+                'to_country_ur'        => $destCountryUr,
                 'origin_country'       => $originCountryName,
+                'origin_country_en'    => $originCountryName,
+                'origin_country_ar'    => $originCountryAr,
+                'origin_country_ur'    => $originCountryUr,
                 'destination_country'  => $destCountryName,
+                'destination_country_en' => $destCountryName,
+                'destination_country_ar' => $destCountryAr,
+                'destination_country_ur' => $destCountryUr,
                 'price_kwd'            => $price,
                 'loading_date'         => $dateStr,
                 'total_weight'         => $weight,
                 'truck_type'           => $truckType,
+                'truck_type_en'        => $truckType,
+                'truck_type_ar'        => $truckTypeAr,
+                'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
                 'cargo_type'           => $cargoType,
+                'cargo_type_en'        => $cargoType,
+                'cargo_type_ar'        => $cargoTypeAr,
+                'cargo_type_ur'        => $cargoTypeUr,
                 'distance'             => $distance,
                 'category'             => $category,
                 'requested_trucks'     => 1,
@@ -2451,23 +3814,42 @@ class DriverHomeController extends Controller
             }
             $seenTripIds[] = $trip->id;
 
-            $originCity = $trip->route && $trip->route->originCity ? $trip->route->originCity->name_en : 'Kuwait City';
-            $destCity   = $trip->route && $trip->route->destinationCity ? $trip->route->destinationCity->name_en : 'Dubai';
-            $originCountryName = $trip->route && $trip->route->originCountry ? $trip->route->originCountry->name_en : 'Kuwait';
-            $destCountryName   = $trip->route && $trip->route->destinationCountry ? $trip->route->destinationCountry->name_en : 'UAE';
+            $originCityModel = $trip->route ? $trip->route->originCity : null;
+            $originCity = $originCityModel ? $originCityModel->name_en : 'Kuwait City';
+            $originCityAr = $originCityModel ? ($originCityModel->name_ar ?: $originCity) : 'مدينة الكويت';
+            $originCityUr = $originCityModel ? ($originCityModel->name_ur ?: $originCity) : 'کویت سٹی';
+
+            $destCityModel = $trip->route ? $trip->route->destinationCity : null;
+            $destCity = $destCityModel ? $destCityModel->name_en : 'Dubai';
+            $destCityAr = $destCityModel ? ($destCityModel->name_ar ?: $destCity) : 'دبي';
+            $destCityUr = $destCityModel ? ($destCityModel->name_ur ?: $destCity) : 'دبئی';
+
+            $originCountryModel = $trip->route ? $trip->route->originCountry : null;
+            $originCountryName = $originCountryModel ? $originCountryModel->name_en : 'Kuwait';
+            $originCountryAr = $originCountryModel ? ($originCountryModel->name_ar ?: $originCountryName) : 'الكويت';
+            $originCountryUr = $originCountryModel ? ($originCountryModel->name_ur ?: $originCountryName) : 'کویت';
+
+            $destCountryModel = $trip->route ? $trip->route->destinationCountry : null;
+            $destCountryName = $destCountryModel ? $destCountryModel->name_en : 'UAE';
+            $destCountryAr = $destCountryModel ? ($destCountryModel->name_ar ?: $destCountryName) : 'الإمارات';
+            $destCountryUr = $destCountryModel ? ($destCountryModel->name_ur ?: $destCountryName) : 'متحدہ عرب امارات';
+
             $pricing = $this->resolveDriverTripPricing($trip);
             $fleet = $this->getOrderFleetStats(null, $trip);
             $price      = (float) $pricing['driver_price'];
-            $weight     = $trip->total_weight_ton ? 'Up to ' . number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : 'Up to 25,000 Kg';
+            $weight     = $this->formatWeightTons(null, $trip->total_weight_ton ? (float) $trip->total_weight_ton : null, 25.0, true);
             $truckType  = $trip->truckType ? $trip->truckType->name_en : 'Truck';
+            $truckTypeAr = ($trip->truckType && $trip->truckType->name_ar) ? $trip->truckType->name_ar : ($truckType === 'Truck' ? 'شاحنة' : $truckType);
+            $truckTypeUr = ($trip->truckType && $trip->truckType->name_ur) ? $trip->truckType->name_ur : ($truckType === 'Truck' ? 'ٹرک' : $truckType);
             $cargoType  = $trip->shipmentType ? $trip->shipmentType->name_en : 'General cargo';
-            $distance   = $trip->route && $trip->route->estimated_distance 
-                ? number_format($trip->route->estimated_distance, 0) . ' km' 
-                : '100 km';
-            $dateStr    = $trip->trip_date 
-                ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '') 
-                : 'Available now';
-            $note       = $trip->notes ?: 'Scheduled trip';
+            $cargoTypeAr = ($trip->shipmentType && $trip->shipmentType->name_ar) ? $trip->shipmentType->name_ar : 'بضائع عامة';
+            $cargoTypeUr = ($trip->shipmentType && $trip->shipmentType->name_ur) ? $trip->shipmentType->name_ur : 'عام سامان';
+            $distInfo   = $this->resolveTripDistance(null, $trip);
+            $distance   = $distInfo['distance'];
+            $dateStr    = $trip->trip_date
+                ? date('d M', strtotime($trip->trip_date)) . ($trip->trip_time ? ', ' . substr($trip->trip_time, 0, 5) : '')
+                : '';
+            $note       = $trip->notes ?: '';
             $tripDateTimestamp = $trip->trip_date ? strtotime($trip->trip_date) : time();
             $category = ($tripDateTimestamp > strtotime('today 23:59:59')) ? 'upcoming' : 'today';
             $statusTag = $fleet['required'] > 1 ? "{$fleet['remaining']} left" : (($category === 'upcoming') ? 'Upcoming' : 'New');
@@ -2480,17 +3862,41 @@ class DriverHomeController extends Controller
                 'posted_ago'           => 'Posted ' . $trip->created_at->diffForHumans(null, true) . ' ago',
                 'has_unread_dot'       => true,
                 'from_city'            => $originCity,
+                'from_city_en'         => $originCity,
+                'from_city_ar'         => $originCityAr,
+                'from_city_ur'         => $originCityUr,
                 'to_city'              => $destCity,
+                'to_city_en'           => $destCity,
+                'to_city_ar'           => $destCityAr,
+                'to_city_ur'           => $destCityUr,
                 'from_country'         => $originCountryName,
+                'from_country_en'      => $originCountryName,
+                'from_country_ar'      => $originCountryAr,
+                'from_country_ur'      => $originCountryUr,
                 'to_country'           => $destCountryName,
+                'to_country_en'        => $destCountryName,
+                'to_country_ar'        => $destCountryAr,
+                'to_country_ur'        => $destCountryUr,
                 'origin_country'       => $originCountryName,
+                'origin_country_en'    => $originCountryName,
+                'origin_country_ar'    => $originCountryAr,
+                'origin_country_ur'    => $originCountryUr,
                 'destination_country'  => $destCountryName,
+                'destination_country_en' => $destCountryName,
+                'destination_country_ar' => $destCountryAr,
+                'destination_country_ur' => $destCountryUr,
                 'price_kwd'            => $price,
                 'loading_date'         => $dateStr,
                 'total_weight'         => $weight,
                 'truck_type'           => $truckType,
+                'truck_type_en'        => $truckType,
+                'truck_type_ar'        => $truckTypeAr,
+                'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
                 'cargo_type'           => $cargoType,
+                'cargo_type_en'        => $cargoType,
+                'cargo_type_ar'        => $cargoTypeAr,
+                'cargo_type_ur'        => $cargoTypeUr,
                 'distance'             => $distance,
                 'category'             => $category,
                 'state'                => 'pending',
@@ -2524,31 +3930,68 @@ class DriverHomeController extends Controller
             if ($driverTruckTypeId && $sh->truck_type_id && (int) $sh->truck_type_id !== (int) $driverTruckTypeId) {
                 continue;
             }
+            if ($driverTruckSubTypeId && $sh->truck_sub_type_id && (int) $sh->truck_sub_type_id !== (int) $driverTruckSubTypeId) {
+                continue;
+            }
             [$shCountryId, $shCountry] = $this->resolveShipmentOriginCountry($sh);
             if (!$this->matchesOriginCountry($shCountryId, $shCountry, $countryFilter)) {
                 continue;
             }
             $shOriginCountryName = $shCountry ? $shCountry->name_en : 'Kuwait';
+            $shOriginCountryAr = $shCountry ? ($shCountry->name_ar ?: $shOriginCountryName) : 'الكويت';
+            $shOriginCountryUr = $shCountry ? ($shCountry->name_ur ?: $shOriginCountryName) : 'کویت';
             $shDestCountryName = $sh->dropoffCountry ? $sh->dropoffCountry->name_en : 'Saudi Arabia';
+            $shDestCountryAr = ($sh->dropoffCountry && $sh->dropoffCountry->name_ar) ? $sh->dropoffCountry->name_ar : 'المملكة العربية السعودية';
+            $shDestCountryUr = ($sh->dropoffCountry && $sh->dropoffCountry->name_ur) ? $sh->dropoffCountry->name_ur : 'سعودی عرب';
+            $shFromCity = $sh->pickupCity ? $sh->pickupCity->name_en : 'Kuwait City';
+            $shFromCityAr = ($sh->pickupCity && $sh->pickupCity->name_ar) ? $sh->pickupCity->name_ar : 'مدينة الكويت';
+            $shFromCityUr = ($sh->pickupCity && $sh->pickupCity->name_ur) ? $sh->pickupCity->name_ur : 'کویت سٹی';
+            $shToCity = $sh->dropoffCity ? $sh->dropoffCity->name_en : 'Dammam';
+            $shToCityAr = ($sh->dropoffCity && $sh->dropoffCity->name_ar) ? $sh->dropoffCity->name_ar : 'الدمام';
+            $shToCityUr = ($sh->dropoffCity && $sh->dropoffCity->name_ur) ? $sh->dropoffCity->name_ur : 'دمام';
+            $shTruckType = $sh->truckType ? $sh->truckType->name_en : 'Flatbed';
+            $shTruckTypeAr = ($sh->truckType && $sh->truckType->name_ar) ? $sh->truckType->name_ar : 'سطحة';
+            $shTruckTypeUr = ($sh->truckType && $sh->truckType->name_ur) ? $sh->truckType->name_ur : 'فلیٹ بیڈ';
+            $shCargoType = $sh->shipmentType ? $sh->shipmentType->name_en : 'General cargo';
+            $shCargoTypeAr = ($sh->shipmentType && $sh->shipmentType->name_ar) ? $sh->shipmentType->name_ar : 'بضائع عامة';
+            $shCargoTypeUr = ($sh->shipmentType && $sh->shipmentType->name_ur) ? $sh->shipmentType->name_ur : 'عام سامان';
+            $shDistInfo = $this->resolveTripDistance(null, null, $sh);
             $items[] = [
                 'id'                   => 'shipment_inv_' . $sInv->id,
                 'trip_id'              => (string) $sh->id,
                 'status_tag'           => 'New',
                 'posted_ago'           => 'Posted ' . $sInv->created_at->diffForHumans(null, true) . ' ago',
                 'has_unread_dot'       => true,
-                'from_city'            => $sh->pickupCity ? $sh->pickupCity->name_en : 'Kuwait City',
-                'to_city'              => $sh->dropoffCity ? $sh->dropoffCity->name_en : 'Dammam',
+                'from_city'            => $shFromCity,
+                'from_city_ar'         => $shFromCityAr,
+                'from_city_ur'         => $shFromCityUr,
+                'to_city'              => $shToCity,
+                'to_city_ar'           => $shToCityAr,
+                'to_city_ur'           => $shToCityUr,
                 'from_country'         => $shOriginCountryName,
+                'from_country_ar'      => $shOriginCountryAr,
+                'from_country_ur'      => $shOriginCountryUr,
                 'to_country'           => $shDestCountryName,
+                'to_country_ar'        => $shDestCountryAr,
+                'to_country_ur'        => $shDestCountryUr,
                 'origin_country'       => $shOriginCountryName,
+                'origin_country_ar'    => $shOriginCountryAr,
+                'origin_country_ur'    => $shOriginCountryUr,
                 'destination_country'  => $shDestCountryName,
+                'destination_country_ar' => $shDestCountryAr,
+                'destination_country_ur' => $shDestCountryUr,
                 'price_kwd'            => floatval($sInv->offered_price > 0 ? $sInv->offered_price : $sh->total_cost),
-                'loading_date'         => $sh->pickup_date ? date('d M, H:i', strtotime($sh->pickup_date)) : 'Today',
-                'total_weight'         => $sh->weight_ton ? 'Up to ' . number_format($sh->weight_ton * 1000, 0) . ' Kg' : 'Up to 20,000 Kg',
-                'truck_type'           => $sh->truckType ? $sh->truckType->name_en : 'Flatbed',
-                'note'                 => $sh->special_instructions ?: 'Quick loading',
-                'cargo_type'           => $sh->shipmentType ? $sh->shipmentType->name_en : 'General cargo',
-                'distance'             => '420 km',
+                'loading_date'         => $sh->pickup_date ? date('d M, H:i', strtotime($sh->pickup_date)) : '',
+                'total_weight'         => $this->formatWeightTons(null, $sh->weight_ton ? (float) $sh->weight_ton : null, 20.0, true),
+                'truck_type'           => $shTruckType,
+                'truck_type_ar'        => $shTruckTypeAr,
+                'truck_type_ur'        => $shTruckTypeUr,
+                'note'                 => $sh->special_instructions ?: '',
+                'cargo_type'           => $shCargoType,
+                'cargo_type_ar'        => $shCargoTypeAr,
+                'cargo_type_ur'        => $shCargoTypeUr,
+                'distance'             => $shDistInfo['distance'],
+                'distance_km'          => $shDistInfo['km'],
                 'category'             => 'today',
                 'state'                => 'pending',
                 'token'                => $sInv->token,
@@ -2602,9 +4045,29 @@ class DriverHomeController extends Controller
             if ($sInv && $sInv->shipment) {
                 $sh = $sInv->shipment;
                 $sOriginCity = $sh->originCity ? $sh->originCity->name_en : 'Kuwait City';
+                $sOriginCityAr = ($sh->originCity && $sh->originCity->name_ar) ? $sh->originCity->name_ar : 'مدينة الكويت';
+                $sOriginCityUr = ($sh->originCity && $sh->originCity->name_ur) ? $sh->originCity->name_ur : 'کویت سٹی';
                 $sDestCity = $sh->destinationCity ? $sh->destinationCity->name_en : 'Dammam';
+                $sDestCityAr = ($sh->destinationCity && $sh->destinationCity->name_ar) ? $sh->destinationCity->name_ar : 'الدمام';
+                $sDestCityUr = ($sh->destinationCity && $sh->destinationCity->name_ur) ? $sh->destinationCity->name_ur : 'دمام';
                 $sOriginCountry = $sh->originCountry ? $sh->originCountry->name_en : 'Kuwait';
+                $sOriginCountryAr = ($sh->originCountry && $sh->originCountry->name_ar) ? $sh->originCountry->name_ar : 'الكويت';
+                $sOriginCountryUr = ($sh->originCountry && $sh->originCountry->name_ur) ? $sh->originCountry->name_ur : 'کویت';
                 $sDestCountry = $sh->destinationCountry ? $sh->destinationCountry->name_en : 'Kuwait';
+                $sDestCountryAr = ($sh->destinationCountry && $sh->destinationCountry->name_ar) ? $sh->destinationCountry->name_ar : 'الكويت';
+                $sDestCountryUr = ($sh->destinationCountry && $sh->destinationCountry->name_ur) ? $sh->destinationCountry->name_ur : 'کویت';
+                $sCargoType = $sh->shipmentType ? $sh->shipmentType->name_en : 'General cargo';
+                $sCargoTypeAr = ($sh->shipmentType && $sh->shipmentType->name_ar) ? $sh->shipmentType->name_ar : 'بضائع عامة';
+                $sCargoTypeUr = ($sh->shipmentType && $sh->shipmentType->name_ur) ? $sh->shipmentType->name_ur : 'عام سامان';
+                $sCargoNature = $sh->shipmentNature ? $sh->shipmentNature->name_en : 'General';
+                $sCargoNatureAr = ($sh->shipmentNature && $sh->shipmentNature->name_ar) ? $sh->shipmentNature->name_ar : 'عام';
+                $sCargoNatureUr = ($sh->shipmentNature && $sh->shipmentNature->name_ur) ? $sh->shipmentNature->name_ur : 'عام';
+                $sTruckType = $sh->truckType ? $sh->truckType->name_en : 'Truck';
+                $sTruckTypeAr = ($sh->truckType && $sh->truckType->name_ar) ? $sh->truckType->name_ar : 'شاحنة';
+                $sTruckTypeUr = ($sh->truckType && $sh->truckType->name_ur) ? $sh->truckType->name_ur : 'ٹرک';
+                $sTruckSubType = $sh->truckSubType ? $sh->truckSubType->name_en : '';
+                $sTruckSubTypeAr = ($sh->truckSubType && $sh->truckSubType->name_ar) ? $sh->truckSubType->name_ar : $sTruckSubType;
+                $sTruckSubTypeUr = ($sh->truckSubType && $sh->truckSubType->name_ur) ? $sh->truckSubType->name_ur : $sTruckSubType;
                 $sIsIntl = strcasecmp($sOriginCountry, $sDestCountry) !== 0;
 
                 $sPickupTitle = $sOriginCity . ($sOriginCountry ? " ({$sOriginCountry})" : '');
@@ -2613,6 +4076,8 @@ class DriverHomeController extends Controller
                 $sCustomer = $sh->customer;
                 $sCustomerName = $sCustomer ? trim(($sCustomer->fname ?? '') . ' ' . ($sCustomer->lname ?? '')) : 'Shipper';
                 if (empty($sCustomerName)) $sCustomerName = 'Shipper';
+
+                $sDistInfo = $this->resolveTripDistance(null, null, $sh);
 
                 return response()->json([
                     'status'  => true,
@@ -2625,19 +4090,27 @@ class DriverHomeController extends Controller
                         'status'                 => 'New request',
                         'posted_ago'             => 'Posted ' . $sInv->created_at->diffForHumans(null, true) . ' ago',
                         'from_city'              => $sOriginCity,
+                        'from_city_ar'           => $sOriginCityAr,
+                        'from_city_ur'           => $sOriginCityUr,
                         'to_city'                => $sDestCity,
+                        'to_city_ar'             => $sDestCityAr,
+                        'to_city_ur'             => $sDestCityUr,
                         'origin_country'         => $sOriginCountry,
+                        'origin_country_ar'      => $sOriginCountryAr,
+                        'origin_country_ur'      => $sOriginCountryUr,
                         'destination_country'    => $sDestCountry,
+                        'destination_country_ar' => $sDestCountryAr,
+                        'destination_country_ur' => $sDestCountryUr,
                         'is_international'       => $sIsIntl,
                         'route_type'             => $sIsIntl ? 'International Cross-Border' : 'Domestic Route',
                         'trip_value_kwd'         => floatval($sInv->offered_price > 0 ? $sInv->offered_price : ($sh->initial_price ?: 0)),
-                        'distance'               => '420 km',
-                        'duration'               => '~5 h 30 m',
+                        'distance'               => $sDistInfo['distance'],
+                        'duration'               => $sDistInfo['duration'],
                         'payout_guarantee'       => 'Guaranteed direct payment processed to your driver wallet upon successful arrival, unloading, and delivery sign-off.',
                         'designated_truck'       => '',
                         'designated_truck_plate' => '',
                         'required_credentials'   => [
-                            'Valid Heavy Driving License & Civil ID',
+                            'Valid Heavy Driving License & National / Resident ID',
                             'Truck Registration (Mulkiya) & Insurance',
                         ],
                         'pickup_title'           => $sPickupTitle,
@@ -2661,11 +4134,19 @@ class DriverHomeController extends Controller
                         'arrival_contact_phone'  => $sh->arrival_contact_phone ?: '',
                         'delivery_instructions'  => '',
                         'shipment_name'          => $sh->shipment_name ?: ('Shipment #' . $sh->id),
-                        'cargo_type'             => $sh->shipmentType ? $sh->shipmentType->name_en : 'General cargo',
-                        'cargo_nature'           => $sh->shipmentNature ? $sh->shipmentNature->name_en : 'General',
-                        'total_weight'           => $sh->weight ? number_format((float)$sh->weight, 0) . ' Kg' : 'Up to 20,000 Kg',
-                        'truck_type'             => $sh->truckType ? $sh->truckType->name_en : 'Truck',
-                        'truck_sub_type'         => $sh->truckSubType ? $sh->truckSubType->name_en : '',
+                        'cargo_type'             => $sCargoType,
+                        'cargo_type_ar'          => $sCargoTypeAr,
+                        'cargo_type_ur'          => $sCargoTypeUr,
+                        'cargo_nature'           => $sCargoNature,
+                        'cargo_nature_ar'        => $sCargoNatureAr,
+                        'cargo_nature_ur'        => $sCargoNatureUr,
+                        'total_weight'           => $this->formatWeightTons($sh->weight ? (float) $sh->weight : null, $sh->weight_ton ? (float) $sh->weight_ton : null, 20.0, true),
+                        'truck_type'             => $sTruckType,
+                        'truck_type_ar'          => $sTruckTypeAr,
+                        'truck_type_ur'          => $sTruckTypeUr,
+                        'truck_sub_type'         => $sTruckSubType,
+                        'truck_sub_type_ar'      => $sTruckSubTypeAr,
+                        'truck_sub_type_ur'      => $sTruckSubTypeUr,
                         'number_of_trucks'       => 1,
                         'packaging'              => 'Palletised',
                         'dimensions'             => null,
@@ -2718,8 +4199,8 @@ class DriverHomeController extends Controller
             'driverTruck.truckModel',
         ];
 
-        // 0. If explicit order_{id} or STO-... order number is passed, resolve the exact ScheduledTripOrder first
-        if (preg_match('/^order_(\d+)/i', $cleanId, $om) || str_starts_with(strtoupper($cleanId), 'STO-')) {
+        // 0. If explicit order_{id}, ORD-{id}, or STO-... order number is passed, resolve the exact ScheduledTripOrder first
+        if (preg_match('/^(?:order_|ORD-)(\d+)/i', $cleanId, $om) || str_starts_with(strtoupper($cleanId), 'STO-')) {
             $orderQuery = ScheduledTripOrder::with([
                 'customer.companyProfile',
                 'pickupCountry',
@@ -2832,21 +4313,25 @@ class DriverHomeController extends Controller
             ], 404);
         }
 
-        $originCity = $order && $order->pickupCity 
-            ? $order->pickupCity->name_en 
-            : ($trip && $trip->route && $trip->route->originCity ? $trip->route->originCity->name_en : 'Kuwait City');
+        $originCityModel = ($order && $order->pickupCity) ? $order->pickupCity : ($trip && $trip->route ? $trip->route->originCity : null);
+        $originCity = $originCityModel ? $originCityModel->name_en : 'Kuwait City';
+        $originCityAr = $originCityModel ? ($originCityModel->name_ar ?: $originCity) : 'مدينة الكويت';
+        $originCityUr = $originCityModel ? ($originCityModel->name_ur ?: $originCity) : 'کویت سٹی';
 
-        $destCity   = $order && $order->dropoffCity 
-            ? $order->dropoffCity->name_en 
-            : ($trip && $trip->route && $trip->route->destinationCity ? $trip->route->destinationCity->name_en : 'Dammam');
+        $destCityModel = ($order && $order->dropoffCity) ? $order->dropoffCity : ($trip && $trip->route ? $trip->route->destinationCity : null);
+        $destCity = $destCityModel ? $destCityModel->name_en : 'Dammam';
+        $destCityAr = $destCityModel ? ($destCityModel->name_ar ?: $destCity) : 'الدمام';
+        $destCityUr = $destCityModel ? ($destCityModel->name_ur ?: $destCity) : 'دمام';
 
-        $originCountry = $order && $order->pickupCountry 
-            ? $order->pickupCountry->name_en 
-            : ($trip && $trip->route && $trip->route->originCountry ? $trip->route->originCountry->name_en : 'Kuwait');
+        $originCountryModel = ($order && $order->pickupCountry) ? $order->pickupCountry : ($trip && $trip->route ? $trip->route->originCountry : null);
+        $originCountry = $originCountryModel ? $originCountryModel->name_en : 'Kuwait';
+        $originCountryAr = $originCountryModel ? ($originCountryModel->name_ar ?: $originCountry) : 'الكويت';
+        $originCountryUr = $originCountryModel ? ($originCountryModel->name_ur ?: $originCountry) : 'کویت';
 
-        $destCountry   = $order && $order->dropoffCountry 
-            ? $order->dropoffCountry->name_en 
-            : ($trip && $trip->route && $trip->route->destinationCountry ? $trip->route->destinationCountry->name_en : 'UAE');
+        $destCountryModel = ($order && $order->dropoffCountry) ? $order->dropoffCountry : ($trip && $trip->route ? $trip->route->destinationCountry : null);
+        $destCountry = $destCountryModel ? $destCountryModel->name_en : 'UAE';
+        $destCountryAr = $destCountryModel ? ($destCountryModel->name_ar ?: $destCountry) : 'الإمارات';
+        $destCountryUr = $destCountryModel ? ($destCountryModel->name_ur ?: $destCountry) : 'متحدہ عرب امارات';
 
         $isInternational = ($trip && $trip->route && $trip->route->quote_type === 'international') || ($originCountry && $destCountry && strcasecmp($originCountry, $destCountry) !== 0);
         $routeType = $isInternational ? 'International Cross-Border' : 'Domestic Route';
@@ -2931,11 +4416,32 @@ class DriverHomeController extends Controller
 
         // Cargo specs
         $shipmentName = $order ? ($order->shipment_name ?: 'Scheduled Cargo #' . ($trip ? $trip->id : $order->id)) : ($trip ? 'Scheduled Cargo #' . $trip->id : 'Cargo');
-        $cargoType    = $order && $order->shipmentType ? $order->shipmentType->name_en : ($trip && $trip->shipmentType ? $trip->shipmentType->name_en : 'General cargo');
-        $cargoNature  = $order && $order->shipmentNature ? $order->shipmentNature->name_en : ($trip && $trip->shipmentNature ? $trip->shipmentNature->name_en : 'General');
-        $totalWeight  = $order && $order->weight ? number_format($order->weight, 0) . ' Kg' : ($trip && $trip->total_weight_ton ? 'Up to ' . number_format($trip->total_weight_ton * 1000, 0) . ' Kg' : 'Up to 20,000 Kg');
-        $truckType    = $order && $order->truckType ? $order->truckType->name_en : ($trip && $trip->truckType ? $trip->truckType->name_en : 'Flatbed');
-        $truckSubType = $order && $order->truckSubType ? $order->truckSubType->name_en : ($trip && $trip->truckSubType ? $trip->truckSubType->name_en : '');
+        $cargoTypeModel = ($order && $order->shipmentType) ? $order->shipmentType : ($trip ? $trip->shipmentType : null);
+        $cargoType = $cargoTypeModel ? $cargoTypeModel->name_en : 'General cargo';
+        $cargoTypeAr = $cargoTypeModel ? ($cargoTypeModel->name_ar ?: $cargoType) : 'بضائع عامة';
+        $cargoTypeUr = $cargoTypeModel ? ($cargoTypeModel->name_ur ?: $cargoType) : 'عام سامان';
+
+        $cargoNatureModel = ($order && $order->shipmentNature) ? $order->shipmentNature : ($trip ? $trip->shipmentNature : null);
+        $cargoNature = $cargoNatureModel ? $cargoNatureModel->name_en : 'General';
+        $cargoNatureAr = $cargoNatureModel ? ($cargoNatureModel->name_ar ?: $cargoNature) : 'عام';
+        $cargoNatureUr = $cargoNatureModel ? ($cargoNatureModel->name_ur ?: $cargoNature) : 'عام';
+
+        $totalWeight  = $this->formatWeightTons(
+            ($order && $order->weight) ? (float) $order->weight : null,
+            ($trip && $trip->total_weight_ton) ? (float) $trip->total_weight_ton : null,
+            20.0,
+            true
+        );
+
+        $truckTypeModel = ($order && $order->truckType) ? $order->truckType : ($trip ? $trip->truckType : null);
+        $truckType = $truckTypeModel ? $truckTypeModel->name_en : 'Flatbed';
+        $truckTypeAr = $truckTypeModel ? ($truckTypeModel->name_ar ?: $truckType) : 'سطحة';
+        $truckTypeUr = $truckTypeModel ? ($truckTypeModel->name_ur ?: $truckType) : 'فلیٹ بیڈ';
+
+        $truckSubTypeModel = ($order && $order->truckSubType) ? $order->truckSubType : ($trip ? $trip->truckSubType : null);
+        $truckSubType = $truckSubTypeModel ? $truckSubTypeModel->name_en : '';
+        $truckSubTypeAr = $truckSubTypeModel ? ($truckSubTypeModel->name_ar ?: $truckSubType) : $truckSubType;
+        $truckSubTypeUr = $truckSubTypeModel ? ($truckSubTypeModel->name_ur ?: $truckSubType) : $truckSubType;
         $numberOfTrucks = $order ? (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1) : ($trip ? (int) $trip->number_of_trucks : 1);
 
         $dimensions = null;
@@ -2955,19 +4461,25 @@ class DriverHomeController extends Controller
         }
         $hsCode = $order ? ($order->hs_code ?: '') : '';
         $specialEquipment = $order && is_array($order->special_equipment) ? array_values($order->special_equipment) : [];
-        $customsClearance = (bool) ($order ? $order->customs_clearance : ($trip ? $trip->customs_clearance : false));
+        $customsClearance = $isInternational
+            ? (bool) ($order ? $order->customs_clearance : ($trip ? $trip->customs_clearance : false))
+            : false;
         // Use customer's entered cargo description for instructions/notes
         $instructions = $goodsDescription ?: ($order && $order->notes ? $order->notes : '');
 
-        // Customer details
+        // Customer details (strictly real DB data, no mock fallbacks)
         $customer = $order ? $order->customer : null;
-        $customerName = $customer ? trim(($customer->fname ?? '') . ' ' . ($customer->lname ?? '')) : 'Al Rashid Logistics';
-        if (empty($customerName)) {
-            $customerName = 'Shipper';
+        if (!$customer && $trip) {
+            $trip->loadMissing('orders.customer.companyProfile');
+            $firstOrd = $trip->orders->first();
+            $customer = $firstOrd ? $firstOrd->customer : null;
         }
-        $customerCompany = ($customer && $customer->companyProfile) ? $customer->companyProfile->company_name : ($order ? $customerName : 'Al Rashid Logistics LLC');
-        $customerClientCode = $customer ? ($customer->client_code ?? '') : 'CU-41776';
-        $customerPhone = $customer ? ($customer->phone ?? '') : '+965 9876 5432';
+        $customerName = $customer ? trim(($customer->fname ?? '') . ' ' . ($customer->lname ?? '')) : '';
+        $customerCompany = ($customer && $customer->companyProfile && !empty($customer->companyProfile->company_name))
+            ? trim((string) $customer->companyProfile->company_name)
+            : $customerName;
+        $customerClientCode = $customer ? ($customer->client_code ?? '') : '';
+        $customerPhone = $customer ? ($customer->phone ?? '') : '';
         $customerEmail = $customer ? ($customer->email ?? '') : '';
 
         // Initials
@@ -2981,7 +4493,7 @@ class DriverHomeController extends Controller
             $customerInitials = mb_strtoupper(mb_substr(reset($parts), 0, 2));
         }
 
-        $customerTripsCount = $customer ? \App\Models\ScheduledTripOrder::where('customer_id', $customer->id)->count() : 12;
+        $customerTripsCount = $customer ? \App\Models\ScheduledTripOrder::where('customer_id', $customer->id)->count() : 0;
 
         // Customer uploaded documents
         $documents = [];
@@ -3020,9 +4532,21 @@ class DriverHomeController extends Controller
                 'status'                 => 'New request',
                 'posted_ago'             => $postedAgo,
                 'from_city'              => $originCity,
+                'from_city_en'           => $originCity,
+                'from_city_ar'           => $originCityAr,
+                'from_city_ur'           => $originCityUr,
                 'to_city'                => $destCity,
+                'to_city_en'             => $destCity,
+                'to_city_ar'             => $destCityAr,
+                'to_city_ur'             => $destCityUr,
                 'origin_country'         => $originCountry,
+                'origin_country_en'      => $originCountry,
+                'origin_country_ar'      => $originCountryAr,
+                'origin_country_ur'      => $originCountryUr,
                 'destination_country'    => $destCountry,
+                'destination_country_en' => $destCountry,
+                'destination_country_ar' => $destCountryAr,
+                'destination_country_ur' => $destCountryUr,
                 'is_international'       => $isInternational,
                 'route_type'             => $routeType,
                 'trip_value_kwd'         => $price,
@@ -3056,11 +4580,23 @@ class DriverHomeController extends Controller
                 'delivery_instructions'  => $deliveryInstructions,
                 'shipment_name'          => $shipmentName,
                 'cargo_type'             => $cargoType,
+                'cargo_type_en'          => $cargoType,
+                'cargo_type_ar'          => $cargoTypeAr,
+                'cargo_type_ur'          => $cargoTypeUr,
                 'cargo_nature'           => $cargoNature,
+                'cargo_nature_en'        => $cargoNature,
+                'cargo_nature_ar'        => $cargoNatureAr,
+                'cargo_nature_ur'        => $cargoNatureUr,
                 'total_weight'           => $totalWeight,
                 'truck_type'             => $truckType,
+                'truck_type_en'          => $truckType,
+                'truck_type_ar'          => $truckTypeAr,
+                'truck_type_ur'          => $truckTypeUr,
                 'truck_sub_type'         => $truckSubType,
-                'number_of_trucks'       => 1,
+                'truck_sub_type_en'      => $truckSubType,
+                'truck_sub_type_ar'      => $truckSubTypeAr,
+                'truck_sub_type_ur'      => $truckSubTypeUr,
+                'number_of_trucks'       => max(1, (int) $numberOfTrucks),
                 'fleet_required'         => $fleet['required'],
                 'fleet_accepted'         => $fleet['accepted'],
                 'fleet_remaining'        => $fleet['remaining'],
@@ -3089,17 +4625,110 @@ class DriverHomeController extends Controller
     }
 
     /**
+     * Find any ongoing (accepted and not yet delivered/completed) scheduled trip invitation
+     * for the given driver, excluding the current target trip/order if provided.
+     */
+    private function findDriverOngoingInvitation(
+        int $driverId,
+        ?ScheduledTripDriverInvitation $excludeInv = null,
+        ?ScheduledTripOrder $excludeOrder = null,
+        ?ScheduledTrip $excludeTrip = null
+    ): ?ScheduledTripDriverInvitation {
+        $query = ScheduledTripDriverInvitation::where('driver_id', $driverId)
+            ->where('status', 'accepted')
+            ->where(function ($q) {
+                $q->whereNull('driver_stage')
+                  ->orWhere('driver_stage', '!=', 'delivered');
+            })
+            ->whereHas('scheduledTrip', function ($sq) {
+                $sq->whereNotIn('status', ['completed', 'cancelled', 'canceled']);
+            })
+            ->where(function ($q) {
+                $q->whereNull('scheduled_trip_order_id')
+                  ->orWhereHas('scheduledTripOrder', function ($oq) {
+                      $oq->whereNotIn('status', ['delivered', 'completed', 'canceled', 'cancelled']);
+                  });
+            });
+
+        if ($excludeInv) {
+            $query->where('id', '!=', $excludeInv->id);
+        }
+        if ($excludeOrder) {
+            $query->where(function ($q) use ($excludeOrder) {
+                $q->whereNull('scheduled_trip_order_id')
+                  ->orWhere('scheduled_trip_order_id', '!=', $excludeOrder->id);
+            });
+        } elseif ($excludeTrip) {
+            $query->where(function ($q) use ($excludeTrip) {
+                $q->where('scheduled_trip_id', '!=', $excludeTrip->id)
+                  ->orWhereNotNull('scheduled_trip_order_id');
+            });
+        }
+
+        return $query->lockForUpdate()->first();
+    }
+
+    /**
      * Respond (Accept or Reject) to a trip request from mobile app.
      */
     public function respondTripRequest(Request $request, $id)
     {
         $id = preg_replace('/^#?SL-?/i', '', (string) $id);
         $action = $request->input('action', 'accept'); // 'accept' or 'reject'
+        $rawReason = trim((string) ($request->input('rejection_reason') ?? $request->input('reason') ?? ''));
+        $rejectionReason = $rawReason !== '' ? mb_substr($rawReason, 0, 1000) : null;
         $user = $request->user();
         if (!$user && $request->filled('client_code')) {
             $user = User::where('client_code', $request->client_code)->first();
         }
         $driverId = $user ? $user->id : ($request->input('driver_id') ?: 18);
+
+        // Handle direct shipment invitations (shipment_inv_{id})
+        if (preg_match('/^#?shipment_inv_(\d+)/i', $id, $sm)) {
+            $sInv = ShipmentDriverInvitation::with('shipment')->find((int) $sm[1]);
+            if (!$sInv) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Shipment invitation not found.',
+                ], 404);
+            }
+
+            $wasAlreadyAccepted = $sInv->status === 'accepted';
+            if ($action === 'accept') {
+                $sInv->status = 'accepted';
+                $sInv->rejection_reason = null;
+                if (empty($sInv->driver_truck_id)) {
+                    $sInv->driver_truck_id = \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $driverId);
+                }
+                if ($sInv->shipment) {
+                    $sInv->shipment->driver_id = $driverId;
+                    if (in_array(strtolower((string) $sInv->shipment->status), ['pending', 'new', 'approved', ''])) {
+                        $sInv->shipment->status = 'assigned';
+                    }
+                    $sInv->shipment->save();
+                }
+            } else {
+                $sInv->status = 'rejected';
+                $sInv->rejection_reason = $rejectionReason;
+            }
+            $sInv->save();
+
+            if ($action === 'accept' && !$wasAlreadyAccepted && $sInv->shipment) {
+                \App\Services\CustomerTripNotificationService::notifyShipmentAccepted(
+                    $sInv->shipment,
+                    (int) $driverId,
+                    $user
+                );
+            }
+
+            return response()->json([
+                'status'  => true,
+                'message' => 'Shipment request ' . ($action === 'accept' ? 'accepted' : 'rejected') . ' successfully.',
+                'data'    => [
+                    'invitation' => $sInv,
+                ],
+            ], 200);
+        }
 
         $targetOrder = null;
         $targetTrip = null;
@@ -3142,17 +4771,43 @@ class DriverHomeController extends Controller
         }
 
         $slotError = null;
+        $slotErrorCode = null;
+        $activeTripId = null;
         $fleetStats = null;
+        $newlyAccepted = false;
 
         DB::transaction(function () use (
             $action,
             $driverId,
+            $rejectionReason,
             &$targetOrder,
             &$targetTrip,
             &$invitation,
             &$slotError,
-            &$fleetStats
+            &$slotErrorCode,
+            &$activeTripId,
+            &$fleetStats,
+            &$newlyAccepted
         ) {
+            if ($action === 'accept') {
+                // Serialize concurrent accept attempts by the same driver
+                User::where('id', $driverId)->lockForUpdate()->first();
+                $ongoingInv = $this->findDriverOngoingInvitation(
+                    (int) $driverId,
+                    $invitation,
+                    $targetOrder,
+                    $targetTrip
+                );
+                if ($ongoingInv) {
+                    $slotErrorCode = 'ACTIVE_TRIP_EXISTS';
+                    $activeTripId = $ongoingInv->scheduled_trip_id
+                        ? ('TRP-' . $ongoingInv->scheduled_trip_id)
+                        : ($ongoingInv->scheduled_trip_order_id ? ('order_' . $ongoingInv->scheduled_trip_order_id) : null);
+                    $slotError = 'You already have an active trip in progress. Please complete your current trip before accepting a new one.';
+                    return;
+                }
+            }
+
             if ($targetOrder) {
                 $targetOrder = ScheduledTripOrder::where('id', $targetOrder->id)->lockForUpdate()->first();
                 if ($targetOrder && !$targetTrip) {
@@ -3191,15 +4846,31 @@ class DriverHomeController extends Controller
                 }
             }
 
+            $defaultTruckId = $action === 'accept'
+                ? \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $driverId)
+                : null;
+
             if ($invitation) {
+                $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
                 $invitation->status = $action === 'accept' ? 'accepted' : 'rejected';
                 $invitation->offered_price = $offeredPrice;
                 if ($action === 'accept') {
                     $invitation->driver_stage = $invitation->driver_stage ?: 'confirmed';
                     $invitation->accepted_at = $invitation->accepted_at ?: now();
+                    $invitation->rejection_reason = null;
+                    if (empty($invitation->driver_truck_id) && $defaultTruckId) {
+                        $invitation->driver_truck_id = $defaultTruckId;
+                    }
+                    $newlyAccepted = !$wasAlreadyAccepted;
+                } else {
+                    $invitation->rejection_reason = $rejectionReason;
                 }
                 $invitation->save();
             } elseif ($targetOrder) {
+                $existingOrderInv = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $targetOrder->id)
+                    ->where('driver_id', $driverId)
+                    ->first();
+                $wasAlreadyAccepted = $existingOrderInv && in_array($existingOrderInv->status, ['accepted', 'completed'], true);
                 $invitation = ScheduledTripDriverInvitation::updateOrCreate(
                     [
                         'scheduled_trip_order_id' => $targetOrder->id,
@@ -3207,14 +4878,24 @@ class DriverHomeController extends Controller
                     ],
                     [
                         'scheduled_trip_id' => $targetOrder->scheduled_trip_id,
+                        'driver_truck_id'   => ($existingOrderInv && $existingOrderInv->driver_truck_id) ? $existingOrderInv->driver_truck_id : $defaultTruckId,
                         'offered_price'     => $offeredPrice,
                         'channel'           => 'in_app',
                         'status'            => $action === 'accept' ? 'accepted' : 'rejected',
                         'driver_stage'      => $action === 'accept' ? 'confirmed' : null,
                         'accepted_at'       => $action === 'accept' ? now() : null,
+                        'rejection_reason'  => $action === 'accept' ? null : $rejectionReason,
                     ]
                 );
+                if ($action === 'accept') {
+                    $newlyAccepted = !$wasAlreadyAccepted;
+                }
             } elseif ($targetTrip) {
+                $existingTripInv = ScheduledTripDriverInvitation::where('scheduled_trip_id', $targetTrip->id)
+                    ->where('driver_id', $driverId)
+                    ->whereNull('scheduled_trip_order_id')
+                    ->first();
+                $wasAlreadyAccepted = $existingTripInv && in_array($existingTripInv->status, ['accepted', 'completed'], true);
                 $invitation = ScheduledTripDriverInvitation::updateOrCreate(
                     [
                         'scheduled_trip_id'       => $targetTrip->id,
@@ -3222,13 +4903,18 @@ class DriverHomeController extends Controller
                         'scheduled_trip_order_id' => null,
                     ],
                     [
-                        'offered_price' => $offeredPrice,
-                        'channel'       => 'in_app',
-                        'status'        => $action === 'accept' ? 'accepted' : 'rejected',
-                        'driver_stage'  => $action === 'accept' ? 'confirmed' : null,
-                        'accepted_at'   => $action === 'accept' ? now() : null,
+                        'driver_truck_id'  => ($existingTripInv && $existingTripInv->driver_truck_id) ? $existingTripInv->driver_truck_id : $defaultTruckId,
+                        'offered_price'    => $offeredPrice,
+                        'channel'          => 'in_app',
+                        'status'           => $action === 'accept' ? 'accepted' : 'rejected',
+                        'driver_stage'     => $action === 'accept' ? 'confirmed' : null,
+                        'accepted_at'      => $action === 'accept' ? now() : null,
+                        'rejection_reason' => $action === 'accept' ? null : $rejectionReason,
                     ]
                 );
+                if ($action === 'accept') {
+                    $newlyAccepted = !$wasAlreadyAccepted;
+                }
             }
 
             if ($action === 'accept') {
@@ -3258,12 +4944,14 @@ class DriverHomeController extends Controller
 
         if ($slotError !== null) {
             return response()->json([
-                'status'  => false,
-                'message' => $slotError,
+                'status'         => false,
+                'code'           => $slotErrorCode,
+                'active_trip_id' => $activeTripId,
+                'message'        => $slotError,
             ], 422);
         }
 
-        if ($action === 'accept' && ($targetOrder || $targetTrip)) {
+        if ($action === 'accept' && $newlyAccepted && ($targetOrder || $targetTrip)) {
             $this->notifyCustomerTripStage($targetOrder, $targetTrip, 'accepted', $driverId, [
                 'driver' => $user,
                 'fleet'  => $fleetStats,
@@ -3274,7 +4962,8 @@ class DriverHomeController extends Controller
             'status'  => true,
             'message' => 'Trip request ' . ($action === 'accept' ? 'accepted' : 'rejected') . ' successfully.',
             'data'    => [
-                'fleet' => $fleetStats,
+                'fleet'            => $fleetStats,
+                'rejection_reason' => $invitation ? $invitation->rejection_reason : $rejectionReason,
             ],
         ], 200);
     }
@@ -3484,9 +5173,11 @@ class DriverHomeController extends Controller
                 $pickupLat = (float) $shipment->pickup_lat;
                 $pickupLng = (float) $shipment->pickup_lng;
             }
-            if ($dropoffLat === null && is_numeric($shipment->delivery_lat) && (float) $shipment->delivery_lat != 0.0 && is_numeric($shipment->delivery_lng) && (float) $shipment->delivery_lng != 0.0) {
-                $dropoffLat = (float) $shipment->delivery_lat;
-                $dropoffLng = (float) $shipment->delivery_lng;
+            $shDropLat = $shipment->dropoff_lat ?? $shipment->delivery_lat ?? null;
+            $shDropLng = $shipment->dropoff_lng ?? $shipment->delivery_lng ?? null;
+            if ($dropoffLat === null && is_numeric($shDropLat) && (float) $shDropLat != 0.0 && is_numeric($shDropLng) && (float) $shDropLng != 0.0) {
+                $dropoffLat = (float) $shDropLat;
+                $dropoffLng = (float) $shDropLng;
             }
         }
 
@@ -3649,7 +5340,7 @@ class DriverHomeController extends Controller
 
         $pickupTime = $order && $order->loading_date
             ? date('D d M Y', strtotime($order->loading_date)) . ($order->loading_time ? ' · ' . substr($order->loading_time, 0, 5) : '')
-            : ($trip && $trip->trip_date ? date('D d M Y', strtotime($trip->trip_date)) . ($trip->trip_time ? ' · ' . substr($trip->trip_time, 0, 5) : '') : 'Thu 16 Jul 2026 · 14:00');
+            : ($trip && $trip->trip_date ? date('D d M Y', strtotime($trip->trip_date)) . ($trip->trip_time ? ' · ' . substr($trip->trip_time, 0, 5) : '') : '');
 
         $dropoffTitle = $destCity . ($destCountry ? " ({$destCountry})" : '');
         $dropoffAddress = $order && $order->dropoff_address ? $order->dropoff_address : $dropoffTitle;
@@ -3810,29 +5501,49 @@ class DriverHomeController extends Controller
 
         // Determine route text
         $originName = 'Farwaniya';
+        $originNameAr = 'الفروانية';
+        $originNameUr = 'فروانیہ';
         $destName = 'Dubai';
+        $destNameAr = 'دبي';
+        $destNameUr = 'دبئی';
         if ($order) {
             if ($order->pickupCity) {
                 $originName = $order->pickupCity->name_en ?: $order->pickupCity->name_ar;
+                $originNameAr = $order->pickupCity->name_ar ?: $originName;
+                $originNameUr = $order->pickupCity->name_ur ?: $originName;
             } elseif ($trip && $trip->route && $trip->route->originCity) {
                 $originName = $trip->route->originCity->name_en;
+                $originNameAr = $trip->route->originCity->name_ar ?: $originName;
+                $originNameUr = $trip->route->originCity->name_ur ?: $originName;
             }
             if ($order->dropoffCity) {
                 $destName = $order->dropoffCity->name_en ?: $order->dropoffCity->name_ar;
+                $destNameAr = $order->dropoffCity->name_ar ?: $destName;
+                $destNameUr = $order->dropoffCity->name_ur ?: $destName;
             } elseif ($trip && $trip->route && $trip->route->destinationCity) {
                 $destName = $trip->route->destinationCity->name_en;
+                $destNameAr = $trip->route->destinationCity->name_ar ?: $destName;
+                $destNameUr = $trip->route->destinationCity->name_ur ?: $destName;
             }
         } elseif ($trip && $trip->route) {
             $originName = $trip->route->originCity ? $trip->route->originCity->name_en : 'Farwaniya';
+            $originNameAr = ($trip->route->originCity && $trip->route->originCity->name_ar) ? $trip->route->originCity->name_ar : $originName;
+            $originNameUr = ($trip->route->originCity && $trip->route->originCity->name_ur) ? $trip->route->originCity->name_ur : $originName;
             $destName = $trip->route->destinationCity ? $trip->route->destinationCity->name_en : 'Dubai';
+            $destNameAr = ($trip->route->destinationCity && $trip->route->destinationCity->name_ar) ? $trip->route->destinationCity->name_ar : $destName;
+            $destNameUr = ($trip->route->destinationCity && $trip->route->destinationCity->name_ur) ? $trip->route->destinationCity->name_ur : $destName;
         }
+        $routeTextAr = $originNameAr . ' ← ' . $destNameAr;
+        $routeTextUr = $originNameUr . ' ← ' . $destNameUr;
 
-        $tripCode = $trip ? 'TRP-' . $trip->id : ($order ? 'TRP-' . $order->scheduled_trip_id : 'TRP-14');
-        $orderNumber = $order ? $order->order_number : 'STO-20261103-9F58';
+        $tripCode = $trip ? 'TRP-' . $trip->id : ($order ? 'TRP-' . $order->scheduled_trip_id : '');
+        $orderNumber = $order ? ($order->order_number ?? '') : '';
         $routeText = $originName . ' → ' . $destName;
 
         // Calculate the 6 stages based on $orderStatus
-        $loadingTime = $order && $order->loading_date ? date('d M', strtotime($order->loading_date)) : '16 Jul';
+        $loadingTime = $order && $order->loading_date
+            ? date('d M', strtotime($order->loading_date))
+            : ($trip && $trip->trip_date ? date('d M', strtotime($trip->trip_date)) : '');
 
         switch ($orderStatus) {
             case 'new':
@@ -4208,8 +5919,15 @@ class DriverHomeController extends Controller
             ],
         ];
 
-        $pickupCountryName = $order && $order->pickupCountry ? $order->pickupCountry->name_en : ($trip && $trip->route && $trip->route->originCountry ? $trip->route->originCountry->name_en : 'Kuwait');
-        $dropoffCountryName = $order && $order->dropoffCountry ? $order->dropoffCountry->name_en : ($trip && $trip->route && $trip->route->destinationCountry ? $trip->route->destinationCountry->name_en : 'UAE');
+        $pickupCountryModel = ($order && $order->pickupCountry) ? $order->pickupCountry : ($trip && $trip->route ? $trip->route->originCountry : null);
+        $pickupCountryName = $pickupCountryModel ? $pickupCountryModel->name_en : 'Kuwait';
+        $pickupCountryNameAr = $pickupCountryModel ? ($pickupCountryModel->name_ar ?: $pickupCountryName) : 'الكويت';
+        $pickupCountryNameUr = $pickupCountryModel ? ($pickupCountryModel->name_ur ?: $pickupCountryName) : 'کویت';
+
+        $dropoffCountryModel = ($order && $order->dropoffCountry) ? $order->dropoffCountry : ($trip && $trip->route ? $trip->route->destinationCountry : null);
+        $dropoffCountryName = $dropoffCountryModel ? $dropoffCountryModel->name_en : 'UAE';
+        $dropoffCountryNameAr = $dropoffCountryModel ? ($dropoffCountryModel->name_ar ?: $dropoffCountryName) : 'الإمارات';
+        $dropoffCountryNameUr = $dropoffCountryModel ? ($dropoffCountryModel->name_ur ?: $dropoffCountryName) : 'متحدہ عرب امارات';
         $loc = $this->resolveTripLocationDetails($order, $trip, $originName, $pickupCountryName, $destName, $dropoffCountryName);
         $distInfo = $this->resolveTripDistance($order, $trip);
         $distance = $distInfo['distance'];
@@ -4218,17 +5936,10 @@ class DriverHomeController extends Controller
         $statusDriver = $driverId > 0 ? User::find($driverId) : null;
         $designatedTruck = $this->resolveDriverDesignatedTruck($statusDriver, $order, $trip);
 
-        // Fleet readiness gate: prevent movement actions until all required trucks are accepted
+        // Independent per-truck execution: accepted drivers proceed through their stages immediately
+        // without waiting for remaining truck slots to be accepted.
         $fleetGateMessage = null;
-        if (!$fleet['fleet_ready'] && $orderStatus !== 'delivered' && $orderStatus !== 'canceled') {
-            $fleetGateMessage = "Waiting for all trucks to accept ({$fleet['accepted']}/{$fleet['required']} accepted · {$fleet['remaining']} remaining). Fleet movement unlocks once all drivers confirm.";
-            $stages = array_map(function ($stage) {
-                if (!empty($stage['is_current'])) {
-                    $stage['action_button_text'] = null;
-                }
-                return $stage;
-            }, $stages);
-        }
+        $pickupAtIso = $this->resolvePickupIsoTimestamp($order, $trip);
 
         return response()->json([
             'status'  => true,
@@ -4236,16 +5947,31 @@ class DriverHomeController extends Controller
             'data'    => array_merge([
                 'trip_id'                => $trip ? $trip->id : 14,
                 'trip_code'              => $tripCode,
+                'pickup_at'              => $pickupAtIso,
                 'order_id'               => $order ? $order->id : 5,
                 'order_number'           => $orderNumber,
                 'order_status'           => $orderStatus,
                 'route_text'             => $routeText,
+                'route_text_ar'          => $routeTextAr,
+                'route_text_ur'          => $routeTextUr,
                 'origin'                 => $originName,
+                'origin_ar'              => $originNameAr,
+                'origin_ur'              => $originNameUr,
                 'destination'            => $destName,
+                'destination_ar'         => $destNameAr,
+                'destination_ur'         => $destNameUr,
                 'from_city'              => $originName,
+                'from_city_ar'           => $originNameAr,
+                'from_city_ur'           => $originNameUr,
                 'to_city'                => $destName,
+                'to_city_ar'             => $destNameAr,
+                'to_city_ur'             => $destNameUr,
                 'origin_country'         => $pickupCountryName,
+                'origin_country_ar'      => $pickupCountryNameAr,
+                'origin_country_ur'      => $pickupCountryNameUr,
                 'destination_country'    => $dropoffCountryName,
+                'destination_country_ar' => $dropoffCountryNameAr,
+                'destination_country_ur' => $dropoffCountryNameUr,
                 'distance'               => $distance,
                 'distance_km'            => $distInfo['km'],
                 'duration'               => $duration,
@@ -4261,7 +5987,17 @@ class DriverHomeController extends Controller
                 'fleet_gate_message'     => $fleetGateMessage,
                 'driver_price'           => (float) $pricing['driver_price'],
                 'driver_payment_type'    => $pricing['payment_type'],
-                'driver_payout_label'    => $pricing['payout_label'],
+                'upfront_paid'           => (bool) ($inv && $inv->upfront_paid_at),
+                'final_paid'             => (bool) ($inv && $inv->final_paid_at),
+                'driver_payout_label'    => $pricing['payment_type'] === 'split_50_50'
+                    ? (($inv && $inv->final_paid_at)
+                        ? '100% Paid ✓ (Both 50% installments credited)'
+                        : (($inv && $inv->upfront_paid_at)
+                            ? 'First 50% Paid upon loading ✓ · Remaining 50% upon delivery'
+                            : $pricing['payout_label']))
+                    : (($inv && $inv->final_paid_at)
+                        ? '100% Paid ✓ (Credited to wallet)'
+                        : $pricing['payout_label']),
                 'stages'                 => $stages,
                 'checklist'              => $checklist,
             ], $loc),
@@ -4313,13 +6049,7 @@ class DriverHomeController extends Controller
         }
 
         $fleet = $this->getOrderFleetStats($order, $trip);
-        if (!$fleet['fleet_ready'] && in_array($newStatus, ['arrived_pickup', 'loaded', 'in_transit', 'arrived_dropoff', 'delivered'])) {
-            return response()->json([
-                'status'  => false,
-                'message' => "Cannot start fleet movement yet. Waiting for all required trucks ({$fleet['accepted']}/{$fleet['required']} accepted, {$fleet['remaining']} remaining).",
-                'data'    => ['fleet' => $fleet],
-            ], 422);
-        }
+        // Independent per-truck execution: each accepted driver updates their own driver_stage freely.
 
         if (!$inv && ($order || $trip)) {
             $inv = ScheduledTripDriverInvitation::firstOrCreate(
@@ -4350,9 +6080,13 @@ class DriverHomeController extends Controller
             $inv->save();
         }
 
-        // Credit 50% upfront when entering 'in_transit' on split_50_50 payout trips
-        if ($newStatus === 'in_transit') {
+        // Credit 50% upfront upon loading ('loaded') — or fallback on 'in_transit' if skipped — on split_50_50 payout trips
+        if ($newStatus === 'loaded' || $newStatus === 'in_transit') {
             $this->creditDriverInvitationPayout($driverId, $inv, $trip, $order, 'upfront');
+        }
+        // Credit remaining 50% (or full 100%) upon delivery completion
+        if ($newStatus === 'delivered') {
+            $this->creditDriverInvitationPayout($driverId, $inv, $trip, $order, 'final');
         }
 
         if ($order && $newStatus) {
@@ -4361,17 +6095,27 @@ class DriverHomeController extends Controller
             } else {
                 $order->status = $newStatus;
                 $order->save();
-                if ($trip && $newStatus === 'in_transit' && !in_array($trip->status, ['completed', 'canceled'])) {
+                $isUnlimitedTrip = $trip && (
+                    (int) ($trip->number_of_trucks ?? 0) <= 0
+                    || (int) ($trip->total_capacity ?? 0) <= 0
+                    || (int) ($trip->total_capacity ?? 0) >= 999
+                );
+                if ($trip && !$isUnlimitedTrip && $newStatus === 'in_transit' && !in_array($trip->status, ['completed', 'canceled'])) {
                     $trip->status = 'in_transit';
                     $trip->save();
-                } elseif ($trip && $newStatus === 'delivered') {
+                } elseif ($trip && !$isUnlimitedTrip && $newStatus === 'delivered') {
                     $trip->status = 'completed';
                     $trip->save();
                 }
             }
         } elseif ($trip && $newStatus === 'delivered') {
+            $isUnlimitedTrip = (
+                (int) ($trip->number_of_trucks ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) >= 999
+            );
             $updatedFleet = $this->getOrderFleetStats(null, $trip);
-            if ($updatedFleet['completed'] >= $updatedFleet['required']) {
+            if (!$isUnlimitedTrip && $updatedFleet['completed'] >= $updatedFleet['required']) {
                 $trip->status = 'completed';
                 $trip->save();
             }
@@ -4387,121 +6131,159 @@ class DriverHomeController extends Controller
     }
 
     /**
-     * Get Driver Documents (Registration and Truck credentials)
+     * Get Driver Documents (Registration and Truck credentials) — real DB state, no fake expiry dates or numbers.
      */
     public function driverDocuments(Request $request)
     {
-        $user = $request->user();
-        $driverId = null;
-        if ($user && $user->role === 'driver') {
-            $driverId = $user->id;
-        } elseif ($request->filled('driver_id')) {
-            $driverId = $request->driver_id;
-        } elseif ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) {
-                $driverId = $found->id;
-            }
-        }
+        $driverId = $this->resolveRequestDriverId($request, false);
         if (!$driverId) {
-            $driverId = 18;
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unauthenticated driver',
+            ], 401);
         }
 
         $user = User::with(['driverProfile.truckType', 'trucks.truckType'])->find($driverId);
-        $profile = $user ? $user->driverProfile : null;
+        if (!$user) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Driver not found',
+            ], 404);
+        }
+
+        $profile = $user->driverProfile;
+        $mainTruck = $user->trucks
+            ? ($user->trucks->firstWhere('is_default', true) ?: $user->trucks->first())
+            : null;
 
         $civilIdPhoto = $profile ? $profile->civil_id_photo : null;
         $licensePhoto = $profile ? $profile->license_photo : null;
         $passportPhoto = $profile ? $profile->passport_photo : null;
         $truckRegPhoto = $profile ? $profile->truck_registration_photo : null;
+        $profileUpdatedAt = ($profile && $profile->updated_at) ? $profile->updated_at->format('d M Y') : null;
+
+        $plateNumber = ($mainTruck && !empty($mainTruck->plate_number))
+            ? trim((string) $mainTruck->plate_number)
+            : (($profile && !empty($profile->plate_number)) ? trim((string) $profile->plate_number) : null);
+
+        $buildDoc = function (
+            string $id,
+            string $typeKey,
+            string $titleEn,
+            string $titleAr,
+            string $titleUr,
+            string $category,
+            ?string $fileName,
+            ?string $docNumber
+        ) use ($profileUpdatedAt) {
+            $isUploaded = !empty($fileName);
+            $ext = $isUploaded ? strtolower((string) pathinfo($fileName, PATHINFO_EXTENSION)) : null;
+            $isPdf = ($ext === 'pdf');
+
+            if ($isUploaded) {
+                $status = 'valid';
+                $subEn = $profileUpdatedAt ? "Uploaded · Updated {$profileUpdatedAt}" : 'Uploaded on file';
+                $subAr = $profileUpdatedAt ? "مرفوع · آخر تحديث {$profileUpdatedAt}" : 'مرفوع في الملف';
+                $subUr = $profileUpdatedAt ? "اپ لوڈ شدہ · آخری اپ ڈیٹ {$profileUpdatedAt}" : 'فائل میں اپ لوڈ ہے';
+            } else {
+                $status = 'missing';
+                $subEn = 'Not uploaded yet';
+                $subAr = 'لم يتم الرفع بعد';
+                $subUr = 'ابھی اپ لوڈ نہیں ہوا';
+            }
+
+            return [
+                'id'              => $id,
+                'type_key'        => $typeKey,
+                'title'           => $titleEn,
+                'title_en'        => $titleEn,
+                'title_ar'        => $titleAr,
+                'title_ur'        => $titleUr,
+                'expiry_text'     => $subEn,
+                'expiry_text_en'  => $subEn,
+                'expiry_text_ar'  => $subAr,
+                'expiry_text_ur'  => $subUr,
+                'status'          => $status,
+                'category'        => $category,
+                'file_name'       => $isUploaded ? $fileName : null,
+                'file_url'        => $isUploaded ? asset('upload/driver_docs/' . $fileName) : null,
+                'file_extension'  => $ext,
+                'is_pdf'          => $isPdf,
+                'document_number' => $docNumber,
+                'is_uploaded'     => $isUploaded,
+                'updated_at'      => $isUploaded ? $profileUpdatedAt : null,
+            ];
+        };
 
         $docs = [
-            [
-                'id' => 'doc_civil_id',
-                'type_key' => 'civil_id',
-                'title' => 'Civil ID',
-                'expiry_text' => 'Valid until 12 Mar 2029',
-                'status' => 'valid',
-                'category' => 'driver',
-                'file_name' => $civilIdPhoto,
-                'file_url' => $civilIdPhoto ? asset('upload/driver_docs/' . $civilIdPhoto) : null,
-                'document_number' => $user ? ($user->civil_id ?: $user->client_code) : 'DR-95818',
-                'is_uploaded' => !empty($civilIdPhoto),
-                'updated_at' => $profile && $profile->updated_at ? $profile->updated_at->format('d M Y') : '03 Nov 2026',
-            ],
-            [
-                'id' => 'doc_driving_licence',
-                'type_key' => 'license',
-                'title' => 'Driving licence',
-                'expiry_text' => 'Valid until 04 Sep 2027',
-                'status' => 'valid',
-                'category' => 'driver',
-                'file_name' => $licensePhoto,
-                'file_url' => $licensePhoto ? asset('upload/driver_docs/' . $licensePhoto) : null,
-                'document_number' => $profile && $profile->license_number ? $profile->license_number : 'LIC-94959092',
-                'is_uploaded' => !empty($licensePhoto),
-                'updated_at' => $profile && $profile->updated_at ? $profile->updated_at->format('d M Y') : '03 Nov 2026',
-            ],
-            [
-                'id' => 'doc_passport_copy',
-                'type_key' => 'passport',
-                'title' => 'Passport copy',
-                'expiry_text' => 'Valid until 15 Nov 2030',
-                'status' => 'valid',
-                'category' => 'driver',
-                'file_name' => $passportPhoto,
-                'file_url' => $passportPhoto ? asset('upload/driver_docs/' . $passportPhoto) : null,
-                'document_number' => 'PASS-982144',
-                'is_uploaded' => !empty($passportPhoto),
-                'updated_at' => $profile && $profile->updated_at ? $profile->updated_at->format('d M Y') : '03 Nov 2026',
-            ],
-            [
-                'id' => 'doc_vehicle_reg',
-                'type_key' => 'vehicle_reg',
-                'title' => 'Vehicle registration',
-                'expiry_text' => 'Valid until 18 Jul 2027',
-                'status' => 'valid',
-                'category' => 'truck',
-                'file_name' => $truckRegPhoto,
-                'file_url' => $truckRegPhoto ? asset('upload/driver_docs/' . $truckRegPhoto) : null,
-                'document_number' => 'Plate: ' . ($profile && $profile->plate_number ? $profile->plate_number : '1234'),
-                'is_uploaded' => !empty($truckRegPhoto),
-                'updated_at' => $profile && $profile->updated_at ? $profile->updated_at->format('d M Y') : '03 Nov 2026',
-            ],
+            $buildDoc(
+                'doc_civil_id',
+                'civil_id',
+                'National / Resident ID',
+                'الهوية / الإقامة',
+                'شناختی کارڈ / اقامہ',
+                'driver',
+                $civilIdPhoto,
+                !empty($user->civil_id) ? trim((string) $user->civil_id) : null
+            ),
+            $buildDoc(
+                'doc_driving_licence',
+                'license',
+                'Driving licence',
+                'رخصة القيادة',
+                'ڈرائیونگ لائسنس',
+                'driver',
+                $licensePhoto,
+                ($profile && !empty($profile->license_number)) ? trim((string) $profile->license_number) : null
+            ),
+            $buildDoc(
+                'doc_passport_copy',
+                'passport',
+                'Passport copy',
+                'نسخة جواز السفر',
+                'پاسپورٹ کی کاپی',
+                'driver',
+                $passportPhoto,
+                null
+            ),
+            $buildDoc(
+                'doc_vehicle_reg',
+                'vehicle_reg',
+                'Vehicle registration',
+                'استمارة المركبة (الدفتر)',
+                'گاڑی کی رجسٹریشن',
+                'truck',
+                $truckRegPhoto,
+                $plateNumber
+            ),
         ];
 
+        $uploadedCount = count(array_filter($docs, fn ($d) => !empty($d['is_uploaded'])));
+        $missingCount = count($docs) - $uploadedCount;
+
         return response()->json([
-            'status' => true,
+            'status'  => true,
             'message' => 'Driver documents retrieved successfully',
-            'data' => $docs,
+            'data'    => $docs,
             'summary' => [
-                'total_count' => count($docs),
-                'expired_count' => 0,
-                'expiring_count' => 0,
-                'attention_count' => 0,
-            ]
+                'total_count'     => count($docs),
+                'uploaded_count'  => $uploadedCount,
+                'missing_count'   => $missingCount,
+                'expired_count'   => 0,
+                'expiring_count'  => 0,
+                'attention_count' => $missingCount,
+            ],
         ]);
     }
 
     /**
-     * Update or upload a specific driver document
+     * Update or upload a specific driver document with strict file validation & admin alert.
      */
     public function updateDriverDocument(Request $request)
     {
-        $user = $request->user();
-        $driverId = null;
-        if ($user && $user->role === 'driver') {
-            $driverId = $user->id;
-        } elseif ($request->filled('driver_id')) {
-            $driverId = $request->driver_id;
-        } elseif ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) {
-                $driverId = $found->id;
-            }
-        }
+        $driverId = $this->resolveRequestDriverId($request, false);
         if (!$driverId) {
-            $driverId = 18;
+            return response()->json(['status' => false, 'message' => 'Unauthenticated driver'], 401);
         }
 
         $user = User::with('driverProfile')->find($driverId);
@@ -4515,63 +6297,117 @@ class DriverHomeController extends Controller
         }
 
         $file = $request->file('file') ?? ($request->file('document') ?? $request->file('photo'));
-        if (!$file) {
-            return response()->json(['status' => false, 'message' => 'No file uploaded'], 422);
+        if (!$file || !$file->isValid()) {
+            return response()->json(['status' => false, 'message' => 'No valid file uploaded'], 422);
         }
 
-        $typeKey = $request->input('document_type', $request->input('type_key', 'civil_id'));
+        $allowedExts = ['jpg', 'jpeg', 'png', 'webp', 'pdf'];
+        $ext = strtolower((string) ($file->getClientOriginalExtension() ?: $file->guessExtension() ?: ''));
+        if (!in_array($ext, $allowedExts, true)) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unsupported file format. Allowed formats: JPG, PNG, WEBP, PDF.',
+            ], 422);
+        }
+
+        if ($file->getSize() > 10 * 1024 * 1024) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Document size must not exceed 10MB.',
+            ], 422);
+        }
+
+        $typeKey = trim((string) $request->input('document_type', $request->input('type_key', 'civil_id')));
+        $columnMap = [
+            'civil_id'            => ['col' => 'civil_id_photo', 'label' => 'National / Resident ID'],
+            'doc_civil_id'        => ['col' => 'civil_id_photo', 'label' => 'National / Resident ID'],
+            'license'             => ['col' => 'license_photo', 'label' => 'Driving Licence'],
+            'doc_driving_licence' => ['col' => 'license_photo', 'label' => 'Driving Licence'],
+            'driving_licence'     => ['col' => 'license_photo', 'label' => 'Driving Licence'],
+            'passport'            => ['col' => 'passport_photo', 'label' => 'Passport Copy'],
+            'doc_passport_copy'   => ['col' => 'passport_photo', 'label' => 'Passport Copy'],
+            'passport_copy'       => ['col' => 'passport_photo', 'label' => 'Passport Copy'],
+            'vehicle_reg'         => ['col' => 'truck_registration_photo', 'label' => 'Vehicle Registration'],
+            'doc_vehicle_reg'     => ['col' => 'truck_registration_photo', 'label' => 'Vehicle Registration'],
+            'truck_registration'  => ['col' => 'truck_registration_photo', 'label' => 'Vehicle Registration'],
+        ];
+
+        if (!isset($columnMap[$typeKey])) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Invalid document type.',
+            ], 422);
+        }
+
+        $targetCol = $columnMap[$typeKey]['col'];
+        $docLabel = $columnMap[$typeKey]['label'];
 
         $uploadDir = public_path('upload/driver_docs');
         if (!File::exists($uploadDir)) {
             File::makeDirectory($uploadDir, 0755, true, true);
         }
 
-        $ext = strtolower($file->getClientOriginalExtension()) ?: 'jpg';
         $prefix = preg_replace('/[^a-zA-Z0-9]/', '', $typeKey);
         $fileName = date('YmdHi') . '_' . $prefix . '_' . uniqid() . '.' . $ext;
         $file->move($uploadDir, $fileName);
 
         $cpanelDir = base_path('../public_html/upload/driver_docs');
-        if (is_dir(base_path('../public_html')) && realpath($uploadDir) !== realpath($cpanelDir)) {
+        $hasCpanelDir = is_dir(base_path('../public_html')) && realpath($uploadDir) !== realpath($cpanelDir);
+        if ($hasCpanelDir) {
             if (!File::exists($cpanelDir)) {
                 File::makeDirectory($cpanelDir, 0755, true, true);
             }
             @copy($uploadDir . '/' . $fileName, $cpanelDir . '/' . $fileName);
         }
 
-        // Assign to corresponding column in driver_profiles
-        if (in_array($typeKey, ['civil_id', 'doc_civil_id'])) {
-            if ($driver->civil_id_photo && File::exists($uploadDir . '/' . $driver->civil_id_photo)) {
-                @unlink($uploadDir . '/' . $driver->civil_id_photo);
+        // Remove previous file cleanly from both public and cPanel mirror
+        $oldFile = $driver->{$targetCol};
+        if (!empty($oldFile)) {
+            if (File::exists($uploadDir . '/' . $oldFile)) {
+                @unlink($uploadDir . '/' . $oldFile);
             }
-            $driver->civil_id_photo = $fileName;
-        } elseif (in_array($typeKey, ['license', 'doc_driving_licence', 'driving_licence'])) {
-            if ($driver->license_photo && File::exists($uploadDir . '/' . $driver->license_photo)) {
-                @unlink($uploadDir . '/' . $driver->license_photo);
+            if ($hasCpanelDir && File::exists($cpanelDir . '/' . $oldFile)) {
+                @unlink($cpanelDir . '/' . $oldFile);
             }
-            $driver->license_photo = $fileName;
-        } elseif (in_array($typeKey, ['passport', 'doc_passport_copy', 'passport_copy'])) {
-            if ($driver->passport_photo && File::exists($uploadDir . '/' . $driver->passport_photo)) {
-                @unlink($uploadDir . '/' . $driver->passport_photo);
-            }
-            $driver->passport_photo = $fileName;
-        } elseif (in_array($typeKey, ['vehicle_reg', 'doc_vehicle_reg', 'truck_registration'])) {
-            if ($driver->truck_registration_photo && File::exists($uploadDir . '/' . $driver->truck_registration_photo)) {
-                @unlink($uploadDir . '/' . $driver->truck_registration_photo);
-            }
-            $driver->truck_registration_photo = $fileName;
         }
 
+        $driver->{$targetCol} = $fileName;
         $driver->save();
 
+        // Notify admins in dashboard
+        try {
+            $driverName = trim(($user->fname ?? '') . ' ' . ($user->lname ?? '')) ?: ($user->email ?: ('Driver #' . $user->id));
+            \App\Services\AdminNotificationService::send([
+                'type'         => 'driver_document_updated',
+                'title'        => "Driver Document Updated ({$docLabel})",
+                'title_en'     => "Driver Document Updated ({$docLabel})",
+                'title_ar'     => "تحديث مستند سائق ({$docLabel})",
+                'message'      => "{$driverName} uploaded/updated their {$docLabel}.",
+                'target_url'   => route('edit.user', $user->id, false),
+                'icon'         => 'bx-file',
+                'icon_bg'      => 'rgba(2, 132, 199, 0.15)',
+                'icon_color'   => '#0284C7',
+                'status'       => 'info',
+                'reference_id' => $user->id,
+                'metadata'     => [
+                    'driver_id'     => $user->id,
+                    'document_type' => $typeKey,
+                    'file_name'     => $fileName,
+                ],
+            ]);
+        } catch (\Throwable $ignoreDocNotif) {
+        }
+
         return response()->json([
-            'status' => true,
+            'status'  => true,
             'message' => 'Document updated successfully',
-            'data' => [
-                'type_key' => $typeKey,
-                'file_name' => $fileName,
-                'file_url' => asset('upload/driver_docs/' . $fileName),
-            ]
+            'data'    => [
+                'type_key'       => $typeKey,
+                'file_name'      => $fileName,
+                'file_url'       => asset('upload/driver_docs/' . $fileName),
+                'file_extension' => $ext,
+                'is_pdf'         => ($ext === 'pdf'),
+            ],
         ]);
     }
 
@@ -4635,13 +6471,19 @@ class DriverHomeController extends Controller
         if ($request->hasFile('photo')) {
             $file = $request->file('photo');
             if ($file->isValid()) {
-                $filename = date('YmdHis') . '_driver_' . uniqid() . '.' . $file->getClientOriginalExtension();
+                $ext = $file->getClientOriginalExtension() ?: ($file->guessExtension() ?: 'jpg');
+                $filename = date('YmdHis') . '_driver_' . uniqid() . '.' . strtolower($ext);
                 $destPath = public_path('upload/user_images');
                 if (!file_exists($destPath)) {
                     mkdir($destPath, 0755, true);
                 }
+                $oldPhoto = $driver->photo;
                 $file->move($destPath, $filename);
                 $driver->photo = $filename;
+
+                if ($oldPhoto && !str_contains($oldPhoto, '/') && File::exists($destPath . '/' . $oldPhoto)) {
+                    @unlink($destPath . '/' . $oldPhoto);
+                }
 
                 $cpanelDir = base_path('../public_html/upload/user_images');
                 if (is_dir(base_path('../public_html')) && realpath($destPath) !== realpath($cpanelDir)) {
@@ -4649,6 +6491,9 @@ class DriverHomeController extends Controller
                         File::makeDirectory($cpanelDir, 0755, true, true);
                     }
                     @copy($destPath . '/' . $filename, $cpanelDir . '/' . $filename);
+                    if ($oldPhoto && !str_contains($oldPhoto, '/') && File::exists($cpanelDir . '/' . $oldPhoto)) {
+                        @unlink($cpanelDir . '/' . $oldPhoto);
+                    }
                 }
             }
         }
@@ -4676,6 +6521,8 @@ class DriverHomeController extends Controller
             $initials = strtoupper(mb_substr($parts[0], 0, 1));
         }
 
+        $photoUrl = $this->resolveDriverPhotoUrl($driver);
+
         return response()->json([
             'status'  => true,
             'message' => 'Profile updated successfully',
@@ -4686,7 +6533,8 @@ class DriverHomeController extends Controller
                 'driver_email'    => $driver->email,
                 'driver_phone'    => ($driver->country_code ?: '+965') . ' ' . $driver->phone,
                 'license_number'  => $driverProfile->license_number,
-                'photo'           => $driver->photo ? url('upload/user_images/' . $driver->photo) : null,
+                'photo'           => $photoUrl,
+                'photo_url'       => $photoUrl,
             ]
         ], 200);
     }
@@ -4698,8 +6546,14 @@ class DriverHomeController extends Controller
     public function notifications(Request $request)
     {
         $driverId = $this->resolveDriverId($request);
+        $driverSettings = $this->resolveDriverAppSettings((int) $driverId);
+        $allowNewTripsNotif = !empty($driverSettings['new_trip_requests_notification']);
+        $allowTripStatusNotif = !empty($driverSettings['trip_status_updates_notification']);
+        $allowPaymentsNotif = !empty($driverSettings['payments_payouts_notification']);
+        $allowOffersNotif = !empty($driverSettings['offers_promotions_notification']);
 
         // 1. Sync pending trip requests (ScheduledTripDriverInvitation & ShipmentDriverInvitation) into notifications table
+        if ($allowNewTripsNotif) {
         $pendingScheduled = ScheduledTripDriverInvitation::with([
             'scheduledTripOrder.pickupCity',
             'scheduledTripOrder.dropoffCity',
@@ -4797,8 +6651,10 @@ class DriverHomeController extends Controller
                 ]);
             }
         }
+        } // end if ($allowNewTripsNotif)
 
         // 1b. Sync recent direct customer-to-driver payments ("Pay to a Driver") that may predate notification creation
+        if ($allowPaymentsNotif) {
         try {
             $recentDirectPayments = WalletTransaction::where('user_id', $driverId)
                 ->where('type', 'trip_earnings')
@@ -4850,6 +6706,7 @@ class DriverHomeController extends Controller
             }
         } catch (\Throwable $ignoreWalletSync) {
         }
+        } // end if ($allowPaymentsNotif)
 
         // 2. Query all driver notifications (trip requests, payments, invoices, system, support)
         $rawNotifications = DB::table('notifications')
@@ -4857,8 +6714,6 @@ class DriverHomeController extends Controller
             ->latest('created_at')
             ->take(50)
             ->get();
-
-        $unreadCount = $rawNotifications->whereNull('read_at')->count();
 
         $formatted = $rawNotifications->map(function ($n) {
             $data = is_array($n->data) ? $n->data : json_decode($n->data, true);
@@ -4877,10 +6732,21 @@ class DriverHomeController extends Controller
                 ? '/driver_trip_requests_screen'
                 : ($resolvedType === 'payment' ? '/driver_earnings_screen' : null);
 
+            $titleEn = $data['title_en'] ?? ($data['title'] ?? 'Notification');
+            $bodyEn  = $data['body_en'] ?? ($data['body'] ?? '');
+            [$autoTitleAr, $autoBodyAr] = \App\Services\NotificationTranslator::translate($titleEn, $bodyEn);
+            [$autoTitleUr, $autoBodyUr] = \App\Services\NotificationTranslator::translateUrdu($titleEn, $bodyEn);
+
             return [
                 'id'           => (string) $n->id,
                 'title'        => $data['title'] ?? 'Notification',
                 'body'         => $data['body'] ?? '',
+                'title_en'     => $titleEn,
+                'body_en'      => $bodyEn,
+                'title_ar'     => $data['title_ar'] ?? $autoTitleAr,
+                'body_ar'      => $data['body_ar'] ?? $autoBodyAr,
+                'title_ur'     => $data['title_ur'] ?? $autoTitleUr,
+                'body_ur'      => $data['body_ur'] ?? $autoBodyUr,
                 'type'         => $resolvedType,
                 'reference_id' => $data['reference_id'] ?? null,
                 'action_route' => $data['action_route'] ?? $defaultRoute,
@@ -4888,8 +6754,35 @@ class DriverHomeController extends Controller
                 'read_at'      => $n->read_at,
                 'created_at'   => $n->created_at,
                 'metadata'     => $data['metadata'] ?? null,
+                '_raw_class'   => (string) $n->type,
             ];
+        })->filter(function ($item) use ($allowNewTripsNotif, $allowTripStatusNotif, $allowPaymentsNotif, $allowOffersNotif) {
+            $type = $item['type'];
+            $rawClass = $item['_raw_class'];
+            $titleLower = strtolower((string) $item['title_en']);
+            $isNewTripReq = ($rawClass === 'App\Notifications\NewTripRequestNotification')
+                || str_contains($titleLower, 'new trip request')
+                || str_contains($titleLower, 'new shipment request');
+
+            if ($isNewTripReq && !$allowNewTripsNotif) {
+                return false;
+            }
+            if (!$isNewTripReq && $type === 'order' && !$allowTripStatusNotif) {
+                return false;
+            }
+            if (in_array($type, ['payment', 'payout', 'wallet', 'invoice'], true) && !$allowPaymentsNotif) {
+                return false;
+            }
+            if (in_array($type, ['offer', 'offers', 'promo', 'promotion', 'promotions'], true) && !$allowOffersNotif) {
+                return false;
+            }
+            return true;
+        })->map(function ($item) {
+            unset($item['_raw_class']);
+            return $item;
         })->values();
+
+        $unreadCount = $formatted->where('is_read', false)->count();
 
         return response()->json([
             'status'       => true,
@@ -5067,16 +6960,19 @@ class DriverHomeController extends Controller
         $truckType = $truck && $truck->truckType ? $truck->truckType : ($truckTypeId ? TruckType::find($truckTypeId) : null);
         $truckTypeName = $truckType ? ($truckType->name_en ?: $truckType->name_ar) : '';
         $truckTypeNameAr = $truckType ? ($truckType->name_ar ?: $truckType->name_en) : '';
+        $truckTypeNameUr = $truckType ? ($truckType->name_ur ?: null) : null;
 
         $truckSubType = $truck ? $truck->truckSubType : null;
         $truckSubTypeName = $truckSubType ? ($truckSubType->name_en ?: $truckSubType->name_ar) : null;
         $truckSubTypeNameAr = $truckSubType ? ($truckSubType->name_ar ?: $truckSubType->name_en) : null;
+        $truckSubTypeNameUr = $truckSubType ? ($truckSubType->name_ur ?: null) : null;
 
         $plateNumber = $truck && $truck->plate_number ? $truck->plate_number : ($driverProfile && $driverProfile->plate_number ? $driverProfile->plate_number : '');
         $plateCountryId = null;
         $plateCountryCode = null;
         $plateCountryName = null;
         $plateCountryNameAr = null;
+        $plateCountryNameUr = null;
 
         if ($truck && Schema::hasColumn('driver_trucks', 'plate_country_id') && !empty($truck->plate_country_id)) {
             $plateCountryId = (int) $truck->plate_country_id;
@@ -5085,6 +6981,7 @@ class DriverHomeController extends Controller
                 $plateCountryCode = strtoupper((string) $pc->code);
                 $plateCountryName = $pc->name_en;
                 $plateCountryNameAr = $pc->name_ar;
+                $plateCountryNameUr = $pc->name_ur ?? null;
             }
         }
         if (!$plateCountryCode && $truck && Schema::hasColumn('driver_trucks', 'plate_country_code') && !empty($truck->plate_country_code)) {
@@ -5096,23 +6993,37 @@ class DriverHomeController extends Controller
 
         $modelYear = $truck && $truck->manufacturing_year ? (string) $truck->manufacturing_year : ($driverProfile && $driverProfile->model_year ? (string) $driverProfile->model_year : '');
 
-        $maxWeightNum = null;
+        $maxWeightTons = null;
         if ($truckSubType && $truckSubType->max_payload) {
-            $maxWeightNum = (float) $truckSubType->max_payload * 1000;
+            $rawPayload = (float) $truckSubType->max_payload;
+            $maxWeightTons = $rawPayload >= 500 ? ($rawPayload / 1000.0) : $rawPayload;
         } elseif ($truckType && $truckType->max_weight) {
-            $maxWeightNum = (float) $truckType->max_weight * 1000;
+            $rawWeight = (float) $truckType->max_weight;
+            $maxWeightTons = $rawWeight >= 500 ? ($rawWeight / 1000.0) : $rawWeight;
         }
-        $maxCapacity = $maxWeightNum !== null ? number_format($maxWeightNum, 0) . ' Kg' : null;
+        $maxCapacity = $maxWeightTons !== null
+            ? $this->formatWeightTons($maxWeightTons, null, 20.0, false)
+            : null;
 
         $brandName = $truck && $truck->truckBrand ? ($truck->truckBrand->name_en ?: $truck->truckBrand->name_ar) : null;
+        $brandNameAr = $truck && $truck->truckBrand ? ($truck->truckBrand->name_ar ?: $brandName) : null;
+        $brandNameUr = $truck && $truck->truckBrand ? ($truck->truckBrand->name_ur ?: null) : null;
         $modelName = $truck && $truck->truckModel ? ($truck->truckModel->name_en ?: $truck->truckModel->name_ar) : null;
+        $modelNameAr = $truck && $truck->truckModel ? ($truck->truckModel->name_ar ?: $modelName) : null;
+        $modelNameUr = $truck && $truck->truckModel ? ($truck->truckModel->name_ur ?: null) : null;
 
         if ($brandName && $modelName) {
             $fullModelTitle = $brandName . ' ' . $modelName;
+            $fullModelTitleAr = ($brandNameAr ?: $brandName) . ' ' . ($modelNameAr ?: $modelName);
+            $fullModelTitleUr = ($brandNameUr ?: $brandName) . ' ' . ($modelNameUr ?: $modelName);
         } elseif ($truckSubTypeName) {
             $fullModelTitle = $truckSubTypeName;
+            $fullModelTitleAr = $truckSubTypeNameAr ?: $truckSubTypeName;
+            $fullModelTitleUr = $truckSubTypeNameUr ?: $truckSubTypeName;
         } else {
             $fullModelTitle = 'General (No Sub-type)';
+            $fullModelTitleAr = 'عام (بدون نوع فرعي)';
+            $fullModelTitleUr = 'جنرل (کوئی ذیلی قسم نہیں)';
         }
 
         $isDefault = $truck ? (bool) $truck->is_default : true;
@@ -5126,16 +7037,24 @@ class DriverHomeController extends Controller
             'truck_type_id'          => $truckTypeId,
             'truck_type_name'        => $truckTypeName,
             'truck_type_name_ar'     => $truckTypeNameAr,
+            'truck_type_name_ur'     => $truckTypeNameUr,
             'truck_sub_type_id'      => $truck ? $truck->truck_sub_type_id : null,
             'truck_sub_type_name'    => $truckSubTypeName,
             'truck_sub_type_name_ar' => $truckSubTypeNameAr,
+            'truck_sub_type_name_ur' => $truckSubTypeNameUr,
             'title'                  => $title,
+            'brand_name'             => $brandName,
+            'brand_name_ar'          => $brandNameAr,
+            'brand_name_ur'          => $brandNameUr,
             'model_name'             => $fullModelTitle,
+            'model_name_ar'          => $fullModelTitleAr,
+            'model_name_ur'          => $fullModelTitleUr,
             'plate_number'           => $plateNumber,
             'plate_country_id'       => $plateCountryId,
             'plate_country_code'     => $plateCountryCode,
             'plate_country_name'     => $plateCountryName,
             'plate_country_name_ar'  => $plateCountryNameAr,
+            'plate_country_name_ur'  => $plateCountryNameUr,
             'model_year'             => $modelYear,
             'max_capacity'           => $maxCapacity,
             'axles'                  => $axlesCount,
@@ -5527,19 +7446,6 @@ class DriverHomeController extends Controller
      */
     private function resolveDriverId(Request $request)
     {
-        $user = $request->user();
-        if ($user && $user->role === 'driver') {
-            return $user->id;
-        }
-        if ($request->filled('driver_id')) {
-            return $request->driver_id;
-        }
-        if ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) {
-                return $found->id;
-            }
-        }
-        return 18;
+        return $this->resolveRequestDriverId($request, true);
     }
 }

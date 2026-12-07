@@ -40,4 +40,11 @@ return [
         'key' => env('HS_CODE_API_KEY', 'salasil_hscode_secret_key'),
     ],
 
+    'brevo' => [
+        'api_key'      => env('BREVO_API_KEY'),
+        'sender_email' => env('BREVO_SENDER_EMAIL', env('MAIL_FROM_ADDRESS', 'noreply@salasil.info')),
+        'sender_name'  => env('BREVO_SENDER_NAME', env('MAIL_FROM_NAME', 'SALASIL')),
+        'logo_url'     => env('BREVO_LOGO_URL', 'https://salasil.info/logo.png'),
+    ],
+
 ];

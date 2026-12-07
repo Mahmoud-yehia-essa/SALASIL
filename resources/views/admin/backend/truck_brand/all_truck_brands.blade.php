@@ -102,7 +102,12 @@
                                     <span class="fw-bold fs-6">{{ $item->name_en }}</span>
                                 </div>
                             </td>
-                            <td class="text-slate-300">{{ $item->name_ar ?? 'N/A' }}</td>
+                            <td class="text-slate-300">
+                                {{ $item->name_ar ?? 'N/A' }}
+                                @if(!empty($item->name_ur))
+                                    <div class="text-slate-400 small mt-1" style="direction: rtl;">{{ $item->name_ur }}</div>
+                                @endif
+                            </td>
                             <td>
                                 <span class="badge bg-info bg-opacity-20 text-info border border-info border-opacity-50 px-3 py-1.5 rounded-pill fw-semibold">
                                     <i class="bx bx-car me-1"></i> {{ $item->models_count }} Models

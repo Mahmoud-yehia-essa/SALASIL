@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\Route;
 use App\Models\ScheduledTrip;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -16,10 +17,10 @@ class ScheduledTripController extends Controller
     public function index(Request $request)
     {
         $query = ScheduledTrip::with([
-            'route.originCountry:id,name_ar,name_en,code',
-            'route.originCity:id,name_ar,name_en',
-            'route.destinationCountry:id,name_ar,name_en,code',
-            'route.destinationCity:id,name_ar,name_en',
+            'route.originCountry:id,name_ar,name_en,name_ur,code',
+            'route.originCity:id,name_ar,name_en,name_ur',
+            'route.destinationCountry:id,name_ar,name_en,name_ur,code',
+            'route.destinationCity:id,name_ar,name_en,name_ur',
             'truckType',
             'truckSubType',
             'shipmentType',
@@ -83,17 +84,28 @@ class ScheduledTripController extends Controller
 
         $requestedTrucks = max(1, (int) ($request->input('number_of_trucks') ?: $request->input('truck_count') ?: 1));
 
-        // Only return trips that still have available truck slots unless an admin explicitly queries a closed status
+        // Return open/unlimited trips (number_of_trucks <= 0 or total_capacity <= 0 or >= 999)
+        // as well as capped trips that still have available truck slots.
         if (!$request->filled('status')) {
             $query->whereNotIn('status', ['completed', 'canceled'])
-                  ->where('available_capacity', '>', 0);
+                  ->where(function ($cq) {
+                      $cq->where('number_of_trucks', '<=', 0)
+                         ->orWhere('total_capacity', '<=', 0)
+                         ->orWhere('total_capacity', '>=', 999)
+                         ->orWhere('available_capacity', '>', 0);
+                  });
         } elseif (!$request->boolean('include_zero_capacity')) {
-            $query->where('available_capacity', '>', 0);
+            $query->where(function ($cq) {
+                $cq->where('number_of_trucks', '<=', 0)
+                   ->orWhere('total_capacity', '<=', 0)
+                   ->orWhere('total_capacity', '>=', 999)
+                   ->orWhere('available_capacity', '>', 0);
+            });
         }
 
-        // Prioritize trips that can fully satisfy requested truck count, while still showing partial availability
+        // Prioritize open/unlimited trips and capped trips that can fully satisfy requested truck count
         if ($requestedTrucks > 1) {
-            $query->orderByRaw('(CASE WHEN available_capacity >= ? THEN 1 ELSE 0 END) DESC', [$requestedTrucks]);
+            $query->orderByRaw('(CASE WHEN number_of_trucks <= 0 OR total_capacity <= 0 OR total_capacity >= 999 OR available_capacity >= ? THEN 1 ELSE 0 END) DESC', [$requestedTrucks]);
         }
 
         // Cargo Weight vs Truck Max Payload Filter (in Tons)
@@ -122,9 +134,16 @@ class ScheduledTripController extends Controller
             $query->whereDate('trip_date', '<=', $request->to_date);
         }
 
-        // Customs Clearance Filter
+        // Customs Clearance Filter (only applies to international routes; local trips have no customs)
         if ($request->has('customs_clearance') && $request->customs_clearance !== '') {
-            $query->where('customs_clearance', filter_var($request->customs_clearance, FILTER_VALIDATE_BOOLEAN));
+            $wantCustoms = filter_var($request->customs_clearance, FILTER_VALIDATE_BOOLEAN);
+            $query->where(function ($cq) use ($wantCustoms) {
+                $cq->where('customs_clearance', $wantCustoms)
+                   ->orWhereHas('route', function ($rq) {
+                       $rq->where('quote_type', 'local')
+                          ->orWhereColumn('origin_country_id', 'destination_country_id');
+                   });
+            });
         }
 
         // Origin / From City Filter
@@ -205,10 +224,14 @@ class ScheduledTripController extends Controller
 
         $trips = $query->paginate($request->input('per_page', 20));
         $trips->getCollection()->transform(function ($trip) use ($requestedTrucks) {
-            $avail = (int) ($trip->available_capacity ?? 0);
+            $isUnlimited = ((int) ($trip->number_of_trucks ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) <= 0
+                || (int) ($trip->total_capacity ?? 0) >= 999);
+            $avail = $isUnlimited ? 999 : (int) ($trip->available_capacity ?? 0);
+            $trip->setAttribute('is_unlimited_capacity', $isUnlimited);
             $trip->setAttribute('requested_trucks', $requestedTrucks);
             $trip->setAttribute('available_trucks', $avail);
-            $trip->setAttribute('is_partial_truck_match', $requestedTrucks > 1 && $avail > 0 && $avail < $requestedTrucks);
+            $trip->setAttribute('is_partial_truck_match', !$isUnlimited && $requestedTrucks > 1 && $avail > 0 && $avail < $requestedTrucks);
             return $trip;
         });
 
@@ -320,7 +343,7 @@ class ScheduledTripController extends Controller
             'truck_sub_type_id'  => 'nullable|exists:truck_sub_types,id',
             'shipment_type_id'   => 'nullable|exists:shipment_types,id',
             'shipment_nature_id' => 'nullable|exists:shipment_natures,id',
-            'number_of_trucks'   => 'nullable|integer|min:1',
+            'number_of_trucks'   => 'nullable|integer|min:0',
             'total_weight_ton'   => 'nullable|numeric|min:0',
             'driver_id'          => 'nullable|exists:users,id',
             'trip_date'          => 'nullable|date',
@@ -329,7 +352,7 @@ class ScheduledTripController extends Controller
             'driver_price'        => 'nullable|numeric|min:0',
             'driver_payment_type' => 'nullable|in:full_after,split_50_50',
             'fleet_override'      => 'nullable|boolean',
-            'total_capacity'      => 'nullable|integer|min:1',
+            'total_capacity'      => 'nullable|integer|min:0',
             'available_capacity'  => 'nullable|integer|min:0',
             'status'             => 'required|in:published,boarding,in_transit,completed,canceled',
         ], [
@@ -365,9 +388,24 @@ class ScheduledTripController extends Controller
             }
         }
 
-        $numTrucks = max(1, (int) ($request->number_of_trucks ?: 1));
-        $totalCapacity = $request->filled('total_capacity') ? (int) $request->total_capacity : $numTrucks;
-        $availableCapacity = $request->filled('available_capacity') ? min($totalCapacity, (int) $request->available_capacity) : $totalCapacity;
+        // 0 = Open / Unlimited (customer chooses the number of trucks at booking)
+        $numTrucks = $request->filled('number_of_trucks') ? max(0, (int) $request->number_of_trucks) : 0;
+        if ($numTrucks === 0) {
+            $totalCapacity = 0;
+            $availableCapacity = 0;
+        } else {
+            $totalCapacity = $request->filled('total_capacity') ? max(1, (int) $request->total_capacity) : $numTrucks;
+            $availableCapacity = $request->filled('available_capacity') ? min($totalCapacity, max(0, (int) $request->available_capacity)) : $totalCapacity;
+        }
+
+        $selectedRoute = Route::find($request->route_id);
+        $isLocalRoute = $selectedRoute && (
+            strtolower((string) $selectedRoute->quote_type) === 'local'
+            || ($selectedRoute->origin_country_id && $selectedRoute->destination_country_id && (int) $selectedRoute->origin_country_id === (int) $selectedRoute->destination_country_id)
+        );
+        $resolvedCustoms = $isLocalRoute
+            ? false
+            : ($request->has('customs_clearance') ? (bool) $request->customs_clearance : true);
 
         $trip = ScheduledTrip::create([
             'route_id'            => $request->route_id,
@@ -388,8 +426,10 @@ class ScheduledTripController extends Controller
             'total_capacity'      => $totalCapacity,
             'available_capacity'  => $availableCapacity,
             'status'              => $request->status,
-            'customs_clearance'   => $request->has('customs_clearance') ? (bool) $request->customs_clearance : true,
+            'customs_clearance'   => $resolvedCustoms,
             'notes'               => $request->notes ?: null,
+            'notes_ar'            => $request->notes_ar ?: null,
+            'notes_ur'            => $request->notes_ur ?: null,
             'required_documents'  => $request->required_documents ?: null,
         ]);
 
@@ -431,7 +471,7 @@ class ScheduledTripController extends Controller
             'truck_sub_type_id'  => 'nullable|exists:truck_sub_types,id',
             'shipment_type_id'   => 'nullable|exists:shipment_types,id',
             'shipment_nature_id' => 'nullable|exists:shipment_natures,id',
-            'number_of_trucks'   => 'nullable|integer|min:1',
+            'number_of_trucks'   => 'nullable|integer|min:0',
             'total_weight_ton'   => 'nullable|numeric|min:0',
             'driver_id'          => 'nullable|exists:users,id',
             'trip_date'          => 'nullable|date',
@@ -440,7 +480,7 @@ class ScheduledTripController extends Controller
             'driver_price'        => 'nullable|numeric|min:0',
             'driver_payment_type' => 'nullable|in:full_after,split_50_50',
             'fleet_override'      => 'nullable|boolean',
-            'total_capacity'      => 'nullable|integer|min:1',
+            'total_capacity'      => 'nullable|integer|min:0',
             'available_capacity'  => 'nullable|integer|min:0',
             'status'             => 'required|in:published,boarding,in_transit,completed,canceled',
         ]);
@@ -472,12 +512,28 @@ class ScheduledTripController extends Controller
             }
         }
 
-        $numTrucks = max(1, (int) ($request->number_of_trucks ?: $trip->number_of_trucks ?: 1));
-        $bookedSlots = (int) $trip->orders()->where('status', '!=', 'canceled')->sum('number_of_trucks');
-        $totalCapacity = $request->filled('total_capacity') ? (int) $request->total_capacity : $numTrucks;
-        $availableCapacity = $request->filled('available_capacity')
-            ? min($totalCapacity, max(0, (int) $request->available_capacity))
-            : max(0, $totalCapacity - $bookedSlots);
+        $numTrucks = $request->has('number_of_trucks')
+            ? ($request->filled('number_of_trucks') ? max(0, (int) $request->number_of_trucks) : 0)
+            : (int) ($trip->number_of_trucks ?? 0);
+        if ($numTrucks === 0) {
+            $totalCapacity = 0;
+            $availableCapacity = 0;
+        } else {
+            $bookedSlots = (int) $trip->orders()->where('status', '!=', 'canceled')->sum('number_of_trucks');
+            $totalCapacity = $request->filled('total_capacity') ? max(1, (int) $request->total_capacity) : $numTrucks;
+            $availableCapacity = $request->filled('available_capacity')
+                ? min($totalCapacity, max(0, (int) $request->available_capacity))
+                : max(0, $totalCapacity - $bookedSlots);
+        }
+
+        $selectedRoute = Route::find($request->route_id);
+        $isLocalRoute = $selectedRoute && (
+            strtolower((string) $selectedRoute->quote_type) === 'local'
+            || ($selectedRoute->origin_country_id && $selectedRoute->destination_country_id && (int) $selectedRoute->origin_country_id === (int) $selectedRoute->destination_country_id)
+        );
+        $resolvedCustoms = $isLocalRoute
+            ? false
+            : ($request->has('customs_clearance') ? (bool) $request->customs_clearance : $trip->customs_clearance);
 
         $trip->update([
             'route_id'            => $request->route_id,
@@ -498,8 +554,10 @@ class ScheduledTripController extends Controller
             'total_capacity'      => $totalCapacity,
             'available_capacity'  => $availableCapacity,
             'status'              => $request->status,
-            'customs_clearance'   => $request->has('customs_clearance') ? (bool) $request->customs_clearance : $trip->customs_clearance,
+            'customs_clearance'   => $resolvedCustoms,
             'notes'               => $request->has('notes') ? $request->notes : $trip->notes,
+            'notes_ar'            => $request->has('notes_ar') ? $request->notes_ar : $trip->notes_ar,
+            'notes_ur'            => $request->has('notes_ur') ? $request->notes_ur : $trip->notes_ur,
             'required_documents'  => $request->has('required_documents') ? $request->required_documents : $trip->required_documents,
         ]);
 

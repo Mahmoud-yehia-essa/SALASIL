@@ -251,31 +251,43 @@ class ScheduledTripInvitationController extends Controller
             }
         }
 
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
+
         $invitation->update([
             'driver_id'               => $request->driver_id,
-            'driver_truck_id'         => $request->driver_truck_id ?: null,
+            'driver_truck_id'         => $request->driver_truck_id ?: ($invitation->driver_truck_id ?: \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $request->driver_id)),
             'scheduled_trip_order_id' => $orderId,
             'scheduled_trip_id'       => $tripId,
             'offered_price'           => $request->offered_price,
             'channel'                 => $request->channel,
             'status'                  => $request->status,
+            'driver_stage'            => $request->status === 'accepted' ? ($invitation->driver_stage ?: 'confirmed') : $invitation->driver_stage,
+            'accepted_at'             => $request->status === 'accepted' ? ($invitation->accepted_at ?: now()) : $invitation->accepted_at,
             'rejection_reason'        => $request->status === 'rejected' ? $request->rejection_reason : $invitation->rejection_reason,
         ]);
 
         if ($request->status === 'accepted') {
-            if ($orderId) {
-                $order = ScheduledTripOrder::find($orderId);
-                if ($order && !$order->driver_id) {
+            $order = $orderId ? ScheduledTripOrder::find($orderId) : null;
+            $trip = $tripId ? ScheduledTrip::find($tripId) : null;
+            if ($order) {
+                if (!$order->driver_id) {
                     $order->driver_id = $request->driver_id;
-                    $order->save();
                 }
+                if (in_array(strtolower((string) $order->status), ['new', 'pending', ''])) {
+                    $order->status = 'confirmed';
+                }
+                $order->save();
             }
-            if ($tripId) {
-                $trip = ScheduledTrip::find($tripId);
-                if ($trip && !$trip->driver_id) {
-                    $trip->driver_id = $request->driver_id;
-                    $trip->save();
-                }
+            if ($trip && !$trip->driver_id) {
+                $trip->driver_id = $request->driver_id;
+                $trip->save();
+            }
+            if (!$wasAlreadyAccepted) {
+                \App\Services\CustomerTripNotificationService::notifyScheduledTripAccepted(
+                    $order,
+                    $trip,
+                    (int) $request->driver_id
+                );
             }
         }
 
@@ -320,13 +332,51 @@ class ScheduledTripInvitationController extends Controller
             ], 422);
         }
 
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
+
         if ($request->action === 'accept') {
+            $hasOngoingTrip = ScheduledTripDriverInvitation::where('driver_id', $invitation->driver_id)
+                ->where('id', '!=', $invitation->id)
+                ->where('status', 'accepted')
+                ->where(function ($q) {
+                    $q->whereNull('driver_stage')
+                      ->orWhere('driver_stage', '!=', 'delivered');
+                })
+                ->whereHas('scheduledTrip', function ($sq) {
+                    $sq->whereNotIn('status', ['completed', 'cancelled', 'canceled']);
+                })
+                ->where(function ($q) {
+                    $q->whereNull('scheduled_trip_order_id')
+                      ->orWhereHas('scheduledTripOrder', function ($oq) {
+                          $oq->whereNotIn('status', ['delivered', 'completed', 'canceled', 'cancelled']);
+                      });
+                })
+                ->exists();
+
+            if ($hasOngoingTrip) {
+                return response()->json([
+                    'status'  => false,
+                    'code'    => 'ACTIVE_TRIP_EXISTS',
+                    'message' => 'You already have an active trip in progress. Please complete your current trip before accepting a new one.',
+                ], 422);
+            }
+
             $invitation->status = 'accepted';
             $invitation->rejection_reason = null;
+            $invitation->driver_stage = $invitation->driver_stage ?: 'confirmed';
+            $invitation->accepted_at = $invitation->accepted_at ?: now();
+            if (empty($invitation->driver_truck_id)) {
+                $invitation->driver_truck_id = \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $invitation->driver_id);
+            }
 
             // Assign driver to order if unassigned
-            if ($invitation->scheduledTripOrder && !$invitation->scheduledTripOrder->driver_id) {
-                $invitation->scheduledTripOrder->driver_id = $invitation->driver_id;
+            if ($invitation->scheduledTripOrder) {
+                if (!$invitation->scheduledTripOrder->driver_id) {
+                    $invitation->scheduledTripOrder->driver_id = $invitation->driver_id;
+                }
+                if (in_array(strtolower((string) $invitation->scheduledTripOrder->status), ['new', 'pending', ''])) {
+                    $invitation->scheduledTripOrder->status = 'confirmed';
+                }
                 $invitation->scheduledTripOrder->save();
             }
 
@@ -341,6 +391,16 @@ class ScheduledTripInvitationController extends Controller
         }
 
         $invitation->save();
+
+        // Notify customer when driver newly accepts
+        if ($request->action === 'accept' && !$wasAlreadyAccepted) {
+            \App\Services\CustomerTripNotificationService::notifyScheduledTripAccepted(
+                $invitation->scheduledTripOrder,
+                $invitation->scheduledTrip,
+                (int) $invitation->driver_id,
+                $user && (int) $user->id === (int) $invitation->driver_id ? $user : null
+            );
+        }
 
         // Notify admins
         try {

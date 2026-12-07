@@ -20,25 +20,26 @@ class ScheduledTripOrderController extends Controller
     public function index(Request $request)
     {
         $query = ScheduledTripOrder::with([
-            'scheduledTrip.route.originCountry:id,name_ar,name_en,code',
-            'scheduledTrip.route.originCity:id,name_ar,name_en',
-            'scheduledTrip.route.destinationCountry:id,name_ar,name_en,code',
-            'scheduledTrip.route.destinationCity:id,name_ar,name_en',
+            'scheduledTrip.route.originCountry:id,name_ar,name_en,name_ur,code',
+            'scheduledTrip.route.originCity:id,name_ar,name_en,name_ur',
+            'scheduledTrip.route.destinationCountry:id,name_ar,name_en,name_ur,code',
+            'scheduledTrip.route.destinationCity:id,name_ar,name_en,name_ur',
             'customer:id,fname,lname,phone,email,photo,client_code',
-            'driver:id,fname,lname,phone,email,photo,client_code',
+            'driver:id,fname,lname,phone,country_code,email,photo,client_code',
             'truckType',
             'truckSubType',
             'shipmentType',
             'shipmentNature',
-            'pickupCountry:id,name_ar,name_en',
-            'pickupCity:id,name_ar,name_en',
-            'dropoffCountry:id,name_ar,name_en',
-            'dropoffCity:id,name_ar,name_en',
+            'pickupCountry:id,name_ar,name_en,name_ur',
+            'pickupCity:id,name_ar,name_en,name_ur',
+            'dropoffCountry:id,name_ar,name_en,name_ur',
+            'dropoffCity:id,name_ar,name_en,name_ur',
             'invoice',
             'proofOfDelivery',
-            'driverInvitations.driver:id,fname,lname,phone,photo,client_code',
+            'proofOfDeliveries',
+            'driverInvitations.driver:id,fname,lname,phone,country_code,photo,client_code,is_verified',
             'driverInvitations.driver.driverProfile:id,user_id,plate_number,truck_type_id',
-            'driverInvitations.driverTruck:id,driver_id,plate_number,truck_type_id',
+            'driverInvitations.driverTruck.truckType',
         ])->latest();
 
         // Filters
@@ -94,26 +95,27 @@ class ScheduledTripOrderController extends Controller
         $user = $request->user('sanctum') ?? $request->user();
 
         $query = ScheduledTripOrder::with([
-            'scheduledTrip.route.originCountry:id,name_ar,name_en,code',
-            'scheduledTrip.route.originCity:id,name_ar,name_en',
-            'scheduledTrip.route.destinationCountry:id,name_ar,name_en,code',
-            'scheduledTrip.route.destinationCity:id,name_ar,name_en',
+            'scheduledTrip.route.originCountry:id,name_ar,name_en,name_ur,code',
+            'scheduledTrip.route.originCity:id,name_ar,name_en,name_ur',
+            'scheduledTrip.route.destinationCountry:id,name_ar,name_en,name_ur,code',
+            'scheduledTrip.route.destinationCity:id,name_ar,name_en,name_ur',
             'scheduledTrip.truckType',
             'customer:id,fname,lname,phone,email,photo,client_code',
-            'driver:id,fname,lname,phone,email,photo,client_code',
+            'driver:id,fname,lname,phone,country_code,email,photo,client_code',
             'truckType',
             'truckSubType',
             'shipmentType',
             'shipmentNature',
-            'pickupCountry:id,name_ar,name_en',
-            'pickupCity:id,name_ar,name_en',
-            'dropoffCountry:id,name_ar,name_en',
-            'dropoffCity:id,name_ar,name_en',
+            'pickupCountry:id,name_ar,name_en,name_ur',
+            'pickupCity:id,name_ar,name_en,name_ur',
+            'dropoffCountry:id,name_ar,name_en,name_ur',
+            'dropoffCity:id,name_ar,name_en,name_ur',
             'invoice',
             'proofOfDelivery',
-            'driverInvitations.driver:id,fname,lname,phone,photo,client_code',
+            'proofOfDeliveries',
+            'driverInvitations.driver:id,fname,lname,phone,country_code,photo,client_code,is_verified',
             'driverInvitations.driver.driverProfile:id,user_id,plate_number,truck_type_id',
-            'driverInvitations.driverTruck:id,driver_id,plate_number,truck_type_id',
+            'driverInvitations.driverTruck.truckType',
         ])->latest();
 
         if ($user) {
@@ -237,9 +239,9 @@ class ScheduledTripOrderController extends Controller
             'invoice',
             'proofOfDelivery',
             'proofOfDeliveries',
-            'driverInvitations.driver:id,fname,lname,phone,photo,client_code',
+            'driverInvitations.driver:id,fname,lname,phone,country_code,photo,client_code,is_verified',
             'driverInvitations.driver.driverProfile:id,user_id,plate_number,truck_type_id',
-            'driverInvitations.driverTruck:id,driver_id,plate_number,truck_type_id',
+            'driverInvitations.driverTruck.truckType',
         ])->find($id);
 
         if (!$order) {
@@ -266,40 +268,136 @@ class ScheduledTripOrderController extends Controller
         $required = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
         $acceptedInvitations = ($order->relationLoaded('driverInvitations')
             ? $order->driverInvitations
-            : $order->driverInvitations()->with(['driver.driverProfile', 'driverTruck'])->get())
+            : $order->driverInvitations()->with(['driver.driverProfile', 'driverTruck.truckType'])->get())
             ->whereIn('status', ['accepted', 'completed'])
             ->values();
 
         $acceptedCount = $acceptedInvitations->count();
-        // Legacy fallback: direct driver_id on order before invitation rows existed
-        if ($acceptedCount === 0 && $order->driver_id) {
-            $acceptedCount = 1;
-        }
+        $podsCollection = $order->relationLoaded('proofOfDeliveries')
+            ? $order->proofOfDeliveries
+            : $order->proofOfDeliveries()->get();
 
-        $assignedDrivers = $acceptedInvitations->map(function ($inv) use ($order) {
+        $buildPhotoUrl = function (?string $photo): ?string {
+            if (empty($photo)) {
+                return null;
+            }
+            if (str_starts_with($photo, 'http://') || str_starts_with($photo, 'https://')) {
+                return $photo;
+            }
+            if (str_starts_with($photo, 'upload/')) {
+                return url($photo);
+            }
+            return url('upload/user_images/' . ltrim($photo, '/'));
+        };
+
+        $assignedDrivers = $acceptedInvitations->values()->map(function ($inv, $idx) use ($order, $required, $podsCollection, $buildPhotoUrl) {
             $drv = $inv->driver;
             $drvName = $drv ? trim(($drv->fname ?? '') . ' ' . ($drv->lname ?? '')) : 'Driver';
             $plate = optional($inv->driverTruck)->plate_number
                 ?: optional(optional($drv)->driverProfile)->plate_number;
-            $stage = $inv->driver_stage ?: ($inv->status === 'completed' ? 'delivered' : ($order->status ?: 'confirmed'));
+            $fallbackStage = $inv->status === 'completed'
+                ? 'delivered'
+                : ($required > 1 ? 'confirmed' : ($order->status ?: 'confirmed'));
+            $stage = $inv->driver_stage ?: $fallbackStage;
+            $truckType = optional($inv->driverTruck)->truckType ?: $order->truckType ?: optional($order->scheduledTrip)->truckType;
+
+            $matchedPod = $podsCollection->firstWhere('scheduled_trip_invitation_id', $inv->id);
+            if (!$matchedPod && $inv->driver_id) {
+                $matchedPod = $podsCollection
+                    ->where('driver_id', $inv->driver_id)
+                    ->sortByDesc('id')
+                    ->first();
+            }
+
+            $formatDriverPhone = function ($userObj) {
+                if (!$userObj) return null;
+                $rawPhone = trim((string) ($userObj->phone ?? ''));
+                if ($rawPhone === '') return null;
+                $cc = trim((string) ($userObj->country_code ?? ''));
+                if ($cc !== '' && !str_starts_with($rawPhone, '+') && !str_starts_with($rawPhone, '00')) {
+                    $ccDigits = preg_replace('/[^0-9]/', '', $cc);
+                    $phoneDigits = preg_replace('/[^0-9]/', '', $rawPhone);
+                    if ($ccDigits !== '' && $phoneDigits !== '' && !str_starts_with($phoneDigits, $ccDigits)) {
+                        return '+' . $ccDigits . $phoneDigits;
+                    }
+                }
+                return $rawPhone;
+            };
 
             return [
-                'invitation_id' => $inv->id,
-                'driver_id'     => $inv->driver_id,
-                'driver_name'   => $drvName !== '' ? $drvName : 'Driver #' . $inv->driver_id,
-                'driver_phone'  => $drv->phone ?? null,
-                'driver_photo'  => $drv->photo ?? null,
-                'truck_plate'   => $plate,
-                'status'        => $inv->status,
-                'stage'         => $stage,
-                'accepted_at'   => optional($inv->accepted_at ?? $inv->created_at)->toIso8601String(),
-                'started_at'    => optional($inv->started_at)->toIso8601String(),
-                'completed_at'  => optional($inv->completed_at)->toIso8601String(),
+                'slot_number'       => $idx + 1,
+                'invitation_id'     => $inv->id,
+                'driver_id'         => $inv->driver_id,
+                'driver_name'       => $drvName !== '' ? $drvName : 'Driver #' . $inv->driver_id,
+                'driver_code'       => $drv->client_code ?? null,
+                'driver_phone'      => $formatDriverPhone($drv),
+                'driver_photo'      => $drv->photo ?? null,
+                'driver_photo_url'  => $buildPhotoUrl($drv->photo ?? null),
+                'is_verified'       => (bool) ($drv->is_verified ?? false),
+                'truck_plate'       => $plate,
+                'truck_type_en'     => $truckType->name_en ?? null,
+                'truck_type_ar'     => $truckType->name_ar ?? null,
+                'truck_type_ur'     => $truckType->name_ur ?? null,
+                'status'            => $inv->status,
+                'stage'             => $stage,
+                'accepted_at'       => optional($inv->accepted_at ?? $inv->created_at)->toIso8601String(),
+                'started_at'        => optional($inv->started_at)->toIso8601String(),
+                'completed_at'      => optional($inv->completed_at)->toIso8601String(),
+                'updated_at'        => optional($inv->updated_at)->toIso8601String(),
+                'proof_of_delivery' => $matchedPod ? [
+                    'id'                => $matchedPod->id,
+                    'receiver_name'     => $matchedPod->receiver_name,
+                    'receiver_phone'    => $matchedPod->receiver_phone,
+                    'receiver_civil_id' => $matchedPod->receiver_civil_id,
+                    'notes'             => $matchedPod->notes,
+                    'signature_url'     => $matchedPod->signature_url,
+                    'photos_urls'       => $matchedPod->photos_urls,
+                    'delivered_at'      => optional($matchedPod->delivered_at ?? $matchedPod->created_at)->toIso8601String(),
+                ] : null,
             ];
         })->values()->all();
 
+        // Legacy fallback: direct driver_id on order before invitation rows existed.
+        // Never treat a stale driver_id on a brand-new/pending/canceled order as an accepted driver!
+        $orderStatusLower = strtolower(trim((string) ($order->status ?? '')));
+        $orderAllowsLegacyDriver = !in_array($orderStatusLower, ['new', 'pending', 'canceled', 'cancelled'], true);
+        if ($acceptedCount === 0 && $order->driver_id && $orderAllowsLegacyDriver) {
+            $acceptedCount = 1;
+            $drv = $order->relationLoaded('driver') ? $order->driver : User::with('driverProfile')->find($order->driver_id);
+            if ($drv) {
+                $drvName = trim(($drv->fname ?? '') . ' ' . ($drv->lname ?? ''));
+                $truckType = $order->truckType ?: optional($order->scheduledTrip)->truckType;
+                $rawLegacyPhone = trim((string) ($drv->phone ?? ''));
+                $legacyCc = preg_replace('/[^0-9]/', '', (string) ($drv->country_code ?? ''));
+                $legacyDigits = preg_replace('/[^0-9]/', '', $rawLegacyPhone);
+                $formattedLegacyPhone = ($rawLegacyPhone !== '' && $legacyCc !== '' && !str_starts_with($rawLegacyPhone, '+') && !str_starts_with($rawLegacyPhone, '00') && !str_starts_with($legacyDigits, $legacyCc))
+                    ? ('+' . $legacyCc . $legacyDigits)
+                    : ($rawLegacyPhone !== '' ? $rawLegacyPhone : null);
+
+                $assignedDrivers[] = [
+                    'invitation_id'    => null,
+                    'driver_id'        => $drv->id,
+                    'driver_name'      => $drvName !== '' ? $drvName : 'Driver #' . $drv->id,
+                    'driver_code'      => $drv->client_code ?? null,
+                    'driver_phone'     => $formattedLegacyPhone,
+                    'driver_photo'     => $drv->photo ?? null,
+                    'driver_photo_url' => $buildPhotoUrl($drv->photo ?? null),
+                    'is_verified'      => (bool) ($drv->is_verified ?? false),
+                    'truck_plate'      => optional($drv->driverProfile)->plate_number,
+                    'truck_type_en'    => $truckType->name_en ?? null,
+                    'truck_type_ar'    => $truckType->name_ar ?? null,
+                    'truck_type_ur'    => $truckType->name_ur ?? null,
+                    'status'           => 'accepted',
+                    'stage'            => $order->status ?: 'confirmed',
+                    'accepted_at'      => optional($order->updated_at ?? $order->created_at)->toIso8601String(),
+                    'started_at'       => null,
+                    'completed_at'     => null,
+                ];
+            }
+        }
+
         $remaining = max(0, $required - $acceptedCount);
-        $fleetReady = $acceptedCount >= $required || (bool) optional($order->scheduledTrip)->fleet_override;
+        $fleetReady = $acceptedCount >= $required || ($acceptedCount > 0 && (bool) optional($order->scheduledTrip)->fleet_override);
 
         $order->setAttribute('fleet_required', $required);
         $order->setAttribute('fleet_accepted', $acceptedCount);
@@ -399,7 +497,11 @@ class ScheduledTripOrderController extends Controller
             ], 422);
         }
 
-        if ((int) $trip->available_capacity < $bookedUnits) {
+        $isUnlimitedCapacity = ((int) ($trip->number_of_trucks ?? 0) <= 0
+            || (int) ($trip->total_capacity ?? 0) <= 0
+            || (int) ($trip->total_capacity ?? 0) >= 999);
+
+        if (!$isUnlimitedCapacity && (int) $trip->available_capacity < $bookedUnits) {
             return response()->json([
                 'status'  => false,
                 'message' => "Only {$trip->available_capacity} truck(s) available for this trip.",
@@ -427,10 +529,8 @@ class ScheduledTripOrderController extends Controller
         $order->order_number      = 'STO-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -4));
         $order->scheduled_trip_id = $trip->id;
         $order->customer_id       = $customerId;
-        $tripStatusLower          = strtolower((string) $trip->status);
-        $order->driver_id         = ($trip->driver_id && !in_array($tripStatusLower, ['completed', 'cancelled', 'canceled']))
-            ? $trip->driver_id
-            : null;
+        // A newly created order always starts unassigned until a driver explicitly accepts it.
+        $order->driver_id         = null;
 
         // Step 2 — Cargo Details
         $order->shipment_name        = $request->shipment_name ?: ('Cargo for Scheduled Trip #' . $trip->id);
@@ -555,20 +655,30 @@ class ScheduledTripOrderController extends Controller
         }
         $order->documents = count($savedDocuments) ? $savedDocuments : null;
 
-        // Step 8 — Pricing & Payment
-        $order->trip_price        = $tripPrice;
-        $order->booked_capacity   = $bookedUnits;
-        $order->initial_price     = $request->initial_price ?: $computedTotal;
-        $order->total_price       = $request->total_price ?: ($request->initial_price ?: $computedTotal);
-        if (\Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'driver_price')) {
-            if ($request->filled('driver_price') && is_numeric($request->driver_price) && (float) $request->driver_price > 0) {
-                $order->driver_price = round((float) $request->driver_price, 2);
-            } elseif ($trip->driver_price !== null && (float) $trip->driver_price > 0) {
-                $order->driver_price = round((float) $trip->driver_price, 2);
-            } else {
-                $order->driver_price = null;
-            }
+        // Step 8 — Pricing & Payment (Trip Fare + Additions + Driver Payout)
+        $order->trip_price      = $tripPrice;
+        $order->booked_capacity = $bookedUnits;
+
+        $resolvedDriverPrice = null;
+        if ($request->filled('driver_price') && is_numeric($request->driver_price) && (float) $request->driver_price > 0) {
+            $resolvedDriverPrice = round((float) $request->driver_price, 2);
+        } elseif ($trip->driver_price !== null && (float) $trip->driver_price > 0) {
+            $resolvedDriverPrice = round((float) $trip->driver_price, 2);
         }
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'driver_price')) {
+            $order->driver_price = $resolvedDriverPrice;
+        }
+
+        $effectiveDriverPerTruck = ($resolvedDriverPrice !== null && $resolvedDriverPrice > 0)
+            ? $resolvedDriverPrice
+            : $tripPrice;
+        $driverPayoutTotal = round($effectiveDriverPerTruck * $bookedUnits, 3);
+        $grandTotal = round($computedTotal + $driverPayoutTotal, 3);
+
+        $order->initial_price = $computedTotal;
+        $order->total_price   = $grandTotal;
+
         if (\Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'driver_payment_type')) {
             $reqPayType = $request->input('driver_payment_type');
             $order->driver_payment_type = in_array($reqPayType, ['full_after', 'split_50_50'], true)
@@ -577,66 +687,162 @@ class ScheduledTripOrderController extends Controller
                     ? $trip->driver_payment_type
                     : 'full_after');
         }
-        $order->status            = 'new';
-        $order->payment_method    = $request->payment_method ?: 'cash';
+        $order->status         = 'new';
+        $requestedMethod       = strtolower(trim((string) ($request->payment_method ?: 'credit')));
+        $isCreditPayment       = in_array($requestedMethod, ['credit', 'wallet', 'salasil_credit', 'salasil_wallet'], true);
 
-        $isCreditPayment = in_array(strtolower($order->payment_method), ['credit', 'wallet']);
-        $order->payment_status = $isCreditPayment ? 'paid' : ($request->payment_status ?: 'unpaid');
-        $order->customs_clearance = $request->has('customs_clearance')
-            ? (bool) $request->customs_clearance
-            : (bool) ($trip->customs_clearance ?? true);
-        $order->notes             = $request->notes ?: null;
+        if (!$isCreditPayment) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Scheduled trip bookings can only be paid using your Salasil Credit wallet balance.',
+                'errors'  => [
+                    'payment_method' => ['Only Salasil Credit wallet payment is accepted for scheduled trip bookings.'],
+                ],
+            ], 422);
+        }
 
-        // Verify credit if paying via credit
-        $customer = $order->customer_id ? User::find($order->customer_id) : null;
-        if ($isCreditPayment && $customer) {
-            $customerCredit = (float) $customer->credit;
-            if ($customerCredit < (float) $order->total_price) {
+        $order->payment_method = 'credit';
+        $order->payment_status = 'paid';
+        $isLocalTrip = ($trip->route && strtolower((string) $trip->route->quote_type) === 'local')
+            || ($order->pickup_country_id && $order->dropoff_country_id && (int) $order->pickup_country_id === (int) $order->dropoff_country_id)
+            || ($trip->route && $trip->route->origin_country_id && $trip->route->destination_country_id && (int) $trip->route->origin_country_id === (int) $trip->route->destination_country_id);
+
+        if (!empty($order->loading_date)) {
+            $loadDate = \Carbon\Carbon::parse($order->loading_date)->startOfDay();
+            $today    = \Carbon\Carbon::today();
+            if ($loadDate->lte($today)) {
                 return response()->json([
                     'status'  => false,
-                    'message' => 'Insufficient credit balance (رصيد الائتمان غير كافٍ)',
+                    'message' => 'Loading date cannot be on the same day. Please schedule at least 24 hours in advance.',
                     'errors'  => [
-                        'payment_method' => ['Available credit: ' . number_format($customerCredit, 3) . ' KWD, Required: ' . number_format($order->total_price, 3) . ' KWD']
-                    ]
+                        'loading_date' => ['Loading date cannot be on the same day. Please schedule at least 24 hours in advance.'],
+                    ],
+                ], 422);
+            }
+
+            if (!empty($order->loading_time)) {
+                try {
+                    $loadDateTime = \Carbon\Carbon::parse($loadDate->format('Y-m-d') . ' ' . trim((string) $order->loading_time));
+                    if ($loadDateTime->lt(\Carbon\Carbon::now()->addHours(24)->subMinutes(5))) {
+                        return response()->json([
+                            'status'  => false,
+                            'message' => 'Loading date & time must be at least 24 hours from now.',
+                            'errors'  => [
+                                'loading_time' => ['Loading date & time must be at least 24 hours from now.'],
+                            ],
+                        ], 422);
+                    }
+                } catch (\Throwable $ignoreTimeParse) {}
+            }
+        }
+
+        if (!$isLocalTrip && !empty($order->loading_date) && !empty($order->receiving_date)) {
+            $loadDate = \Carbon\Carbon::parse($order->loading_date)->startOfDay();
+            $recDate  = \Carbon\Carbon::parse($order->receiving_date)->startOfDay();
+            if ($recDate->lte($loadDate)) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'For international trips, expected receiving date must be at least 1 day after the loading date.',
+                    'errors'  => [
+                        'receiving_date' => ['For international trips, expected receiving date must be at least 1 day after the loading date.'],
+                    ],
                 ], 422);
             }
         }
 
+        $order->customs_clearance = $isLocalTrip
+            ? false
+            : ($request->has('customs_clearance')
+                ? (bool) $request->customs_clearance
+                : (bool) ($trip->customs_clearance ?? true));
+        $order->notes             = $request->notes ?: null;
+
+        // Verify Salasil Credit wallet balance covers BOTH Trip Fare + Driver Payout
+        $customer = $order->customer_id ? User::find($order->customer_id) : null;
+        if (!$customer) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Customer account not found. Please sign in again.',
+            ], 401);
+        }
+
+        $customerCredit = (float) ($customer->credit ?? 0.0);
+        if ($customerCredit < (float) $order->total_price) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Insufficient Salasil Credit balance (رصيد المحفظة غير كافٍ لتغطية ثمن الرحلة وثمن السائق)',
+                'errors'  => [
+                    'payment_method' => [
+                        'Available balance: ' . number_format($customerCredit, 3)
+                        . ' KWD, Required: ' . number_format($order->total_price, 3)
+                        . ' KWD (Trip: ' . number_format($computedTotal, 3)
+                        . ' + Driver: ' . number_format($driverPayoutTotal, 3) . ' KWD)'
+                    ]
+                ]
+            ], 422);
+        }
+
         $capacityError = null;
-        DB::transaction(function () use ($order, $trip, $bookedUnits, $isCreditPayment, $customer, &$capacityError) {
+        DB::transaction(function () use ($order, $trip, $bookedUnits, $isCreditPayment, $customer, $computedTotal, $driverPayoutTotal, &$capacityError) {
             $lockedTrip = ScheduledTrip::where('id', $trip->id)->lockForUpdate()->first();
-            if (!$lockedTrip || (int) $lockedTrip->available_capacity < $bookedUnits) {
-                $avail = $lockedTrip ? (int) $lockedTrip->available_capacity : 0;
+            $lockedIsUnlimited = $lockedTrip && (
+                (int) ($lockedTrip->number_of_trucks ?? 0) <= 0
+                || (int) ($lockedTrip->total_capacity ?? 0) <= 0
+                || (int) ($lockedTrip->total_capacity ?? 0) >= 999
+            );
+
+            if (!$lockedTrip) {
+                $capacityError = 'This scheduled trip is no longer available.';
+                return;
+            }
+
+            if (!$lockedIsUnlimited && (int) $lockedTrip->available_capacity < $bookedUnits) {
+                $avail = (int) $lockedTrip->available_capacity;
                 $capacityError = "Only {$avail} truck(s) remaining for this trip.";
                 return;
             }
 
-            $order->save();
-
-            // Atomically decrement capacity
-            $lockedTrip->decrement('available_capacity', $bookedUnits);
-
-            // Deduct user credit and record wallet transaction if paid via credit
             if ($isCreditPayment && $customer) {
+                $lockedCustomer = User::where('id', $customer->id)->lockForUpdate()->first();
                 $orderTotal = (float) $order->total_price;
-                $customer->decrement('credit', $orderTotal);
-                $newBalance = (float) $customer->fresh()->credit;
+                if (!$lockedCustomer || (float) ($lockedCustomer->credit ?? 0) < $orderTotal) {
+                    $availCredit = $lockedCustomer ? (float) ($lockedCustomer->credit ?? 0) : 0.0;
+                    $capacityError = 'Insufficient Salasil Credit balance. Available: '
+                        . number_format($availCredit, 3) . ' KWD, Required: '
+                        . number_format($orderTotal, 3) . ' KWD.';
+                    return;
+                }
+
+                $order->save();
+
+                if (!$lockedIsUnlimited) {
+                    $lockedTrip->decrement('available_capacity', $bookedUnits);
+                }
+
+                $lockedCustomer->decrement('credit', $orderTotal);
+                $newBalance = (float) $lockedCustomer->fresh()->credit;
 
                 WalletTransaction::create([
-                    'user_id'                 => $customer->id,
+                    'user_id'                 => $lockedCustomer->id,
                     'amount'                  => $orderTotal,
                     'type'                    => 'withdrawal',
                     'balance_after'           => $newBalance,
-                    'description'             => 'Credit payment for Scheduled Trip Order #' . $order->order_number,
+                    'description'             => 'Salasil Credit payment for Scheduled Trip Order #' . $order->order_number
+                        . ' (Trip: ' . number_format($computedTotal, 2) . ' + Driver: ' . number_format($driverPayoutTotal, 2) . ' KWD)',
                     'scheduled_trip_id'       => $trip->id,
                     'scheduled_trip_order_id' => $order->id,
                 ]);
+            } else {
+                $order->save();
+                if (!$lockedIsUnlimited) {
+                    $lockedTrip->decrement('available_capacity', $bookedUnits);
+                }
             }
 
-            // Auto Invoice
+            // Auto Invoice (no hardcoded tax; tax is only applied if manually set in Admin Panel)
             $baseAmount  = (float) $order->total_price;
-            $taxAmount   = round($baseAmount * 0.15, 2);
-            $finalAmount = $baseAmount + $taxAmount;
+            $taxAmount   = 0.00;
+            $finalAmount = $baseAmount;
 
             Invoice::create([
                 'shipment_id'              => null,
@@ -698,6 +904,7 @@ class ScheduledTripOrderController extends Controller
         } catch (\Throwable $ignoreAdminNotif) {}
 
         $order->load(['scheduledTrip.route', 'customer', 'driver', 'truckType', 'invoice']);
+        $this->attachFleetProgress($order);
 
         return response()->json([
             'status'  => true,
@@ -809,7 +1016,10 @@ class ScheduledTripOrderController extends Controller
         }
 
         if ($request->has('customs_clearance')) {
-            $order->customs_clearance = (bool) $request->customs_clearance;
+            $orderTrip = $order->scheduledTrip()->with('route')->first();
+            $isLocalUpdate = ($orderTrip && $orderTrip->route && strtolower((string) $orderTrip->route->quote_type) === 'local')
+                || ($order->pickup_country_id && $order->dropoff_country_id && (int) $order->pickup_country_id === (int) $order->dropoff_country_id);
+            $order->customs_clearance = $isLocalUpdate ? false : (bool) $request->customs_clearance;
         }
 
         if ($request->has('driver_price') && \Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'driver_price')) {
@@ -824,7 +1034,61 @@ class ScheduledTripOrderController extends Controller
             }
         }
 
-        if ($request->has('documents')) {
+        if ($request->hasFile('order_documents_files')) {
+            $files = $request->file('order_documents_files');
+            if (!is_array($files)) {
+                $files = [$files];
+            }
+            $titles  = (array) $request->input('order_documents_titles', []);
+            $reqList = (array) $request->input('order_documents_is_required', []);
+
+            $targetDir = public_path('upload/order_documents');
+            if (!file_exists($targetDir)) {
+                @mkdir($targetDir, 0777, true);
+            }
+            $cpanelUpload = base_path('../public_html/upload/order_documents');
+
+            $existingDocs = is_array($order->documents) ? $order->documents : [];
+            if (is_string($order->documents)) {
+                $decoded = json_decode($order->documents, true);
+                $existingDocs = is_array($decoded) ? $decoded : [];
+            }
+
+            foreach ($files as $idx => $file) {
+                if ($file && $file->isValid()) {
+                    $ext = $file->getClientOriginalExtension() ?: 'jpg';
+                    $uniqueName = time() . '_' . uniqid() . '.' . $ext;
+                    $file->move($targetDir, $uniqueName);
+
+                    if (is_dir(base_path('../public_html')) && realpath($targetDir) !== realpath($cpanelUpload)) {
+                        if (!file_exists($cpanelUpload)) {
+                            @mkdir($cpanelUpload, 0777, true);
+                        }
+                        @copy($targetDir . '/' . $uniqueName, $cpanelUpload . '/' . $uniqueName);
+                    }
+
+                    $sizeBytes = @filesize($targetDir . '/' . $uniqueName);
+                    $sizeFormatted = $sizeBytes > 1048576
+                        ? round($sizeBytes / 1048576, 2) . ' MB'
+                        : round($sizeBytes / 1024, 1) . ' KB';
+
+                    $relPath = 'upload/order_documents/' . $uniqueName;
+                    $existingDocs[] = [
+                        'title'         => $titles[$idx] ?? ('Document ' . (count($existingDocs) + 1)),
+                        'file_name'     => $uniqueName,
+                        'file_path'     => $relPath,
+                        'file_url'      => url($relPath),
+                        'original_name' => $file->getClientOriginalName(),
+                        'file_size'     => $sizeFormatted,
+                        'file_type'     => strtolower($ext),
+                        'is_required'   => isset($reqList[$idx]) && ($reqList[$idx] == '1' || $reqList[$idx] === true),
+                        'uploaded_at'   => now()->format('Y-m-d H:i:s'),
+                    ];
+                }
+            }
+
+            $order->documents = $existingDocs;
+        } elseif ($request->has('documents')) {
             $order->documents = $request->documents;
         }
 
@@ -874,11 +1138,11 @@ class ScheduledTripOrderController extends Controller
         $order->status = $request->status;
         $order->save();
 
-        // Restore capacity if canceling an active/new order for the first time
+        // Restore capacity if canceling an active/new order for the first time (only for capped trips)
         if ($request->status === 'canceled' && $previousStatus !== 'canceled') {
             $restoreUnits = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
             $trip = ScheduledTrip::find($order->scheduled_trip_id);
-            if ($trip) {
+            if ($trip && (int) ($trip->number_of_trucks ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) < 999) {
                 $newCap = min((int) $trip->total_capacity, (int) $trip->available_capacity + $restoreUnits);
                 $trip->update(['available_capacity' => $newCap]);
             }
@@ -921,7 +1185,7 @@ class ScheduledTripOrderController extends Controller
         }
 
         $trip = ScheduledTrip::find($order->scheduled_trip_id);
-        if ($trip && $order->booked_capacity > 0) {
+        if ($trip && $order->booked_capacity > 0 && (int) ($trip->number_of_trucks ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) < 999) {
             $newCap = min($trip->total_capacity, $trip->available_capacity + $order->booked_capacity);
             $trip->update(['available_capacity' => $newCap]);
         }

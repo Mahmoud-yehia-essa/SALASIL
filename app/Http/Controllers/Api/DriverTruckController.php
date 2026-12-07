@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\DriverProfile;
 use App\Models\DriverTruck;
 use App\Models\User;
 use Illuminate\Http\Request;
@@ -182,6 +183,10 @@ class DriverTruckController extends Controller
         $driverTruck->is_verified        = $request->has('is_verified') ? (int)$request->is_verified : 0;
         $driverTruck->save();
 
+        if ($isDefault === 1) {
+            $this->syncProfileWithPrimaryTruck($driverTruck);
+        }
+
         $driverTruck->load(['driver:id,fname,lname,email,phone,client_code', 'truckType', 'truckSubType', 'truckBrand', 'truckModel']);
 
         return response()->json([
@@ -266,6 +271,10 @@ class DriverTruckController extends Controller
 
         $driverTruck->save();
 
+        if ((int) $driverTruck->is_default === 1) {
+            $this->syncProfileWithPrimaryTruck($driverTruck);
+        }
+
         $driverTruck->load(['driver:id,fname,lname,email,phone,client_code', 'truckType', 'truckSubType', 'truckBrand', 'truckModel']);
 
         return response()->json([
@@ -303,12 +312,28 @@ class DriverTruckController extends Controller
 
         $driverTruck->is_default = 1;
         $driverTruck->save();
+        $this->syncProfileWithPrimaryTruck($driverTruck);
 
         return response()->json([
             'status'  => true,
             'message' => 'Default active truck updated successfully',
             'data'    => $driverTruck
         ], 200);
+    }
+
+    private function syncProfileWithPrimaryTruck(DriverTruck $truck): void
+    {
+        try {
+            $profile = DriverProfile::where('user_id', $truck->driver_id)->first();
+            if ($profile) {
+                $profile->truck_type_id = $truck->truck_type_id;
+                if (!empty($truck->plate_number)) {
+                    $profile->plate_number = $truck->plate_number;
+                }
+                $profile->save();
+            }
+        } catch (\Throwable $e) {
+        }
     }
 
     /**

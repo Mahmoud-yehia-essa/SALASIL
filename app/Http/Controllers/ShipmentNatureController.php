@@ -33,6 +33,7 @@ class ShipmentNatureController extends Controller
         $request->validate([
             'name_ar' => 'required|string|max:100',
             'name_en' => 'required|string|max:100',
+            'name_ur' => 'nullable|string|max:255',
             'is_active' => 'nullable|boolean',
         ], [
             'name_ar.required' => 'Please enter the Arabic name for the shipment nature.',
@@ -42,6 +43,7 @@ class ShipmentNatureController extends Controller
         $shipmentNature = new ShipmentNature();
         $shipmentNature->name_ar = trim($request->name_ar);
         $shipmentNature->name_en = trim($request->name_en);
+        $shipmentNature->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $shipmentNature->is_active = $request->has('is_active') ? (int)$request->is_active : 1;
         $shipmentNature->save();
 
@@ -73,6 +75,7 @@ class ShipmentNatureController extends Controller
         $request->validate([
             'name_ar' => 'required|string|max:100',
             'name_en' => 'required|string|max:100',
+            'name_ur' => 'nullable|string|max:255',
             'is_active' => 'nullable|boolean',
         ], [
             'name_ar.required' => 'Please enter the Arabic name for the shipment nature.',
@@ -81,6 +84,7 @@ class ShipmentNatureController extends Controller
 
         $shipmentNature->name_ar = trim($request->name_ar);
         $shipmentNature->name_en = trim($request->name_en);
+        $shipmentNature->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $shipmentNature->is_active = $request->has('is_active') ? (int)$request->is_active : 1;
         $shipmentNature->save();
 

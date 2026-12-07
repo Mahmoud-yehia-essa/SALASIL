@@ -93,6 +93,9 @@
                         </td>
                         <td class="fw-semibold text-slate-300 fs-6" style="direction: rtl; text-align: right;">
                             {{ $item->name_ar }}
+                            @if(!empty($item->name_ur))
+                                <div class="text-slate-400 small mt-1" style="direction: rtl;">{{ $item->name_ur }}</div>
+                            @endif
                         </td>
                         <td>
                             @if($item->country)

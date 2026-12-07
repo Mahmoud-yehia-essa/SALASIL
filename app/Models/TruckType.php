@@ -16,6 +16,7 @@ class TruckType extends Model
     protected $fillable = [
         'name_ar',
         'name_en',
+        'name_ur',
         'max_weight',
         'photo',
         'status',

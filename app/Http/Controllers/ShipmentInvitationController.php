@@ -154,6 +154,8 @@ class ShipmentInvitationController extends Controller
             'status'          => 'required|in:pending,accepted,rejected,canceled',
         ]);
 
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
+
         $invitation->update([
             'driver_id'        => $request->driver_id,
             'driver_truck_id'  => $request->driver_truck_id ?: null,
@@ -163,6 +165,20 @@ class ShipmentInvitationController extends Controller
             'status'           => $request->status,
             'rejection_reason' => $request->status === 'rejected' ? $request->rejection_reason : $invitation->rejection_reason,
         ]);
+
+        if ($request->status === 'accepted' && !$wasAlreadyAccepted) {
+            $shipment = Shipment::find($request->shipment_id);
+            if ($shipment) {
+                if (!$shipment->driver_id) {
+                    $shipment->driver_id = $request->driver_id;
+                    $shipment->save();
+                }
+                \App\Services\CustomerTripNotificationService::notifyShipmentAccepted(
+                    $shipment,
+                    (int) $request->driver_id
+                );
+            }
+        }
 
         $notification = [
             'message'    => 'Invitation #' . $invitation->id . ' Updated Successfully!',
@@ -272,12 +288,24 @@ class ShipmentInvitationController extends Controller
             'status'        => 'required|in:pending,accepted,rejected,canceled',
         ]);
 
-        $invitation = ShipmentDriverInvitation::findOrFail($request->invitation_id);
+        $invitation = ShipmentDriverInvitation::with('shipment')->findOrFail($request->invitation_id);
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
         $invitation->status = $request->status;
         if ($request->filled('rejection_reason')) {
             $invitation->rejection_reason = $request->rejection_reason;
         }
         $invitation->save();
+
+        if ($request->status === 'accepted' && !$wasAlreadyAccepted && $invitation->shipment) {
+            if (!$invitation->shipment->driver_id) {
+                $invitation->shipment->driver_id = $invitation->driver_id;
+                $invitation->shipment->save();
+            }
+            \App\Services\CustomerTripNotificationService::notifyShipmentAccepted(
+                $invitation->shipment,
+                (int) $invitation->driver_id
+            );
+        }
 
         if (in_array($invitation->status, ['accepted', 'rejected'])) {
             try {
@@ -337,7 +365,8 @@ class ShipmentInvitationController extends Controller
      */
     public function RespondDriverInvitationMagicLink(Request $request, $token)
     {
-        $invitation = ShipmentDriverInvitation::where('token', $token)->firstOrFail();
+        $invitation = ShipmentDriverInvitation::with('shipment')->where('token', $token)->firstOrFail();
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
 
         $request->validate([
             'action'           => 'required|in:accept,reject',
@@ -347,6 +376,10 @@ class ShipmentInvitationController extends Controller
         if ($request->action === 'accept') {
             $invitation->status = 'accepted';
             $invitation->rejection_reason = null;
+            if ($invitation->shipment && !$invitation->shipment->driver_id) {
+                $invitation->shipment->driver_id = $invitation->driver_id;
+                $invitation->shipment->save();
+            }
             $msg = 'Thank you! You have successfully accepted this shipment invitation.';
         } else {
             $invitation->status = 'rejected';
@@ -355,6 +388,13 @@ class ShipmentInvitationController extends Controller
         }
 
         $invitation->save();
+
+        if ($request->action === 'accept' && !$wasAlreadyAccepted && $invitation->shipment) {
+            \App\Services\CustomerTripNotificationService::notifyShipmentAccepted(
+                $invitation->shipment,
+                (int) $invitation->driver_id
+            );
+        }
 
         // Send Laravel Database Notification to Admin Users
         try {

@@ -106,7 +106,7 @@ class UserController extends Controller
         $user->city_id = $request->city_id ? $request->city_id : null;
         $user->dateofbirth = $request->dateofbirth;
         $user->address = $request->address;
-        $user->locale = $request->locale ?? 'en';
+        $user->locale = $request->filled('locale') ? $request->locale : ($user->locale ?: 'en');
 
         if ($request->hasFile('photo')) {
             $file = $request->file('photo');
@@ -219,6 +219,10 @@ class UserController extends Controller
             $query->where('status', $request->status);
         }
 
+        if ($request->filled('country_id')) {
+            $query->where('country_id', (int) $request->country_id);
+        }
+
         if ($request->filled('search')) {
             $search = trim($request->search);
             $query->where(function($q) use ($search) {
@@ -227,13 +231,19 @@ class UserController extends Controller
                   ->orWhere('lname', 'like', "%{$search}%")
                   ->orWhere('email', 'like', "%{$search}%")
                   ->orWhere('phone', 'like', "%{$search}%")
-                  ->orWhere('secondary_phone', 'like', "%{$search}%");
+                  ->orWhere('secondary_phone', 'like', "%{$search}%")
+                  ->orWhereHas('country', function($cq) use ($search) {
+                      $cq->where('name_en', 'like', "%{$search}%")
+                         ->orWhere('name_ar', 'like', "%{$search}%")
+                         ->orWhere('code', 'like', "%{$search}%");
+                  });
             });
         }
 
         $users = $query->latest()->get();
+        $countries = Country::where('is_active', 1)->orderBy('name_en', 'asc')->get();
 
-        return view('admin.backend.user.all_owners', compact('users'));
+        return view('admin.backend.user.all_owners', compact('users', 'countries'));
     }
 
     /**
@@ -251,6 +261,10 @@ class UserController extends Controller
             $query->where('status', $request->status);
         }
 
+        if ($request->filled('country_id')) {
+            $query->where('country_id', (int) $request->country_id);
+        }
+
         if ($request->filled('search')) {
             $search = trim($request->search);
             $query->where(function($q) use ($search) {
@@ -259,7 +273,12 @@ class UserController extends Controller
                   ->orWhere('lname', 'like', "%{$search}%")
                   ->orWhere('email', 'like', "%{$search}%")
                   ->orWhere('phone', 'like', "%{$search}%")
-                  ->orWhere('secondary_phone', 'like', "%{$search}%");
+                  ->orWhere('secondary_phone', 'like', "%{$search}%")
+                  ->orWhereHas('country', function($cq) use ($search) {
+                      $cq->where('name_en', 'like', "%{$search}%")
+                         ->orWhere('name_ar', 'like', "%{$search}%")
+                         ->orWhere('code', 'like', "%{$search}%");
+                  });
             });
         }
 
@@ -384,7 +403,7 @@ class UserController extends Controller
         $user->city_id = $request->city_id ? $request->city_id : null;
         $user->dateofbirth = $request->dateofbirth;
         $user->address = $request->address;
-        $user->locale = $request->locale ?? 'en';
+        $user->locale = $request->filled('locale') ? $request->locale : ($user->locale ?: 'en');
 
         if ($request->filled('password')) {
             $user->password = Hash::make($request->password);
@@ -399,6 +418,7 @@ class UserController extends Controller
         }
 
                 $wasVerified = (bool) $user->getOriginal('is_verified');
+        $prevStatus  = (string) $user->getOriginal('status');
         $prevCredit  = (float) $user->getOriginal('credit');
 $user->save();
         $newCreditVal = (float) $user->credit;
@@ -416,6 +436,9 @@ $user->save();
         }
 
         try {
+            if ($prevStatus !== 'active' && $user->status === 'active') {
+                app(\App\Services\BrevoMailerService::class)->sendAccountApprovedEmail($user);
+            }
             if (!$wasVerified && $user->is_verified) {
                 $user->notify(new \App\Notifications\CustomerActivityNotification([
                     'title'        => 'Account Verified',
@@ -590,8 +613,15 @@ $user->save();
             ], 404);
         }
 
+        $prevStatus = (string) $user->status;
         $user->status = $status;
         $user->save();
+
+        if ($prevStatus !== 'active' && $user->status === 'active') {
+            try {
+                app(\App\Services\BrevoMailerService::class)->sendAccountApprovedEmail($user);
+            } catch (\Throwable $ignoreBrevoAjax) {}
+        }
 
         return response()->json([
             'status' => 'success',
@@ -605,8 +635,15 @@ $user->save();
     public function ToggleStatusUser($id)
     {
         $user = User::findOrFail($id);
+        $prevStatus = (string) $user->status;
         $user->status = ($user->status === 'active') ? 'inactive' : 'active';
         $user->save();
+
+        if ($prevStatus !== 'active' && $user->status === 'active') {
+            try {
+                app(\App\Services\BrevoMailerService::class)->sendAccountApprovedEmail($user);
+            } catch (\Throwable $ignoreBrevoToggle) {}
+        }
 
         $statusMsg = ($user->status === 'active') ? 'Client Activated Successfully!' : 'Client Deactivated Successfully!';
 

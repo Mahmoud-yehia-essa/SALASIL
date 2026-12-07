@@ -30,6 +30,9 @@ use App\Http\Controllers\SupportTicketController;
 use App\Http\Controllers\AboutSalasilSettingController;
 use App\Http\Controllers\FaqController;
 use App\Http\Controllers\SupportSettingController;
+use App\Http\Controllers\PaymentControlController;
+use App\Http\Controllers\AppUpdateController;
+use App\Http\Controllers\AppMaintenanceController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -298,6 +301,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/admin/wallets/edit/{id}', [WalletController::class, 'EditTransaction'])->name('edit.wallet.transaction');
     Route::post('/admin/wallets/update', [WalletController::class, 'UpdateTransaction'])->name('update.wallet.transaction');
     Route::get('/admin/wallets/delete/{id}', [WalletController::class, 'DeleteTransaction'])->name('delete.wallet.transaction');
+    Route::post('/admin/wallets/withdrawals/{id}/approve', [WalletController::class, 'ApproveWithdrawal'])->name('approve.wallet.withdrawal');
+    Route::post('/admin/wallets/withdrawals/{id}/reject', [WalletController::class, 'RejectWithdrawal'])->name('reject.wallet.withdrawal');
     Route::get('/admin/wallets/user-log/{user_id}', [WalletController::class, 'GetUserWalletLogAjax'])->name('get.user.wallet.log.ajax');
 
     // Communications System Routes
@@ -341,8 +346,28 @@ Route::middleware('auth')->group(function () {
     Route::match(['get', 'post'], '/admin/support-tickets/change-status-ajax', [SupportTicketController::class, 'ChangeStatusAjax'])->name('support.ticket.status.ajax');
     Route::get('/admin/support-tickets/delete/{id}', [SupportTicketController::class, 'DeleteTicket'])->name('delete.support.ticket');
 
+    // Quote / Rate Feedback Management Routes
+    Route::get('/admin/quote-feedbacks/all', [\App\Http\Controllers\QuoteFeedbackController::class, 'AllQuoteFeedbacks'])->name('all.quote.feedbacks');
+    Route::post('/admin/quote-feedbacks/change-status-ajax', [\App\Http\Controllers\QuoteFeedbackController::class, 'ChangeStatusAjax'])->name('quote.feedback.status.ajax');
+    Route::get('/admin/quote-feedbacks/delete/{id}', [\App\Http\Controllers\QuoteFeedbackController::class, 'DeleteQuoteFeedback'])->name('delete.quote.feedback');
+
     Route::get('/admin/about-settings', [AboutSalasilSettingController::class, 'EditSettings'])->name('admin.about.settings');
     Route::post('/admin/about-settings', [AboutSalasilSettingController::class, 'UpdateSettings'])->name('admin.about.settings.update');
+
+    // Payment Gateways Control (iOS & Android Store Review Mode)
+    Route::get('/admin/payment-controls', [PaymentControlController::class, 'EditSettings'])->name('admin.payment.controls');
+    Route::post('/admin/payment-controls', [PaymentControlController::class, 'UpdateSettings'])->name('admin.payment.controls.update');
+    Route::post('/admin/payment-controls/toggle-ajax', [PaymentControlController::class, 'ToggleAjax'])->name('admin.payment.controls.toggle.ajax');
+
+    // App Updates Management (Customer & Driver — iOS & Android)
+    Route::get('/admin/app-updates', [AppUpdateController::class, 'index'])->name('admin.app.updates');
+    Route::post('/admin/app-updates/save', [AppUpdateController::class, 'save'])->name('admin.app.updates.save');
+    Route::post('/admin/app-updates/toggle-ajax', [AppUpdateController::class, 'toggleAjax'])->name('admin.app.updates.toggle.ajax');
+
+    // App Maintenance Mode Management (Customer & Driver — iOS & Android)
+    Route::get('/admin/app-maintenance', [AppMaintenanceController::class, 'index'])->name('admin.app.maintenance');
+    Route::post('/admin/app-maintenance/save', [AppMaintenanceController::class, 'save'])->name('admin.app.maintenance.save');
+    Route::post('/admin/app-maintenance/toggle-ajax', [AppMaintenanceController::class, 'toggleAjax'])->name('admin.app.maintenance.toggle.ajax');
 
     // Company Required Documents Management Routes
     Route::get('/admin/company-documents/all', [CompanyDocumentController::class, 'AllCompanyDocuments'])->name('all.company.documents');

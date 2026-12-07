@@ -113,6 +113,9 @@
                                 @if(!empty($item->name_ar) && $item->name_ar !== $item->name_en)
                                     <small class="text-slate-400" style="font-size: 0.8rem;">{{ $item->name_ar }}</small>
                                 @endif
+                                @if(!empty($item->name_ur))
+                                    <small class="text-slate-400" style="font-size: 0.8rem; direction: rtl;">{{ $item->name_ur }}</small>
+                                @endif
                             </div>
                         </td>
                         <td>

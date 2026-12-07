@@ -50,7 +50,7 @@ class ProfileController extends Controller
                 'city_id'         => 'nullable|exists:cities,id',
                 'dateofbirth'     => 'nullable|date',
                 'address'         => 'nullable|string',
-                'locale'          => 'nullable|string|in:ar,en',
+                'locale'          => 'nullable|string|in:ar,en,ur',
                 'firebase_token'  => 'nullable|string',
             ];
 

@@ -36,6 +36,7 @@ class TruckSubTypeController extends Controller
             'truck_type_id' => 'required|exists:truck_types,id',
             'name_en'       => 'required|string|max:100',
             'name_ar'       => 'nullable|string|max:100',
+            'name_ur'       => 'nullable|string|max:255',
             'max_payload'   => 'nullable|numeric|min:0|max:999999.99',
             'is_active'     => 'required|in:0,1',
         ], [
@@ -47,6 +48,7 @@ class TruckSubTypeController extends Controller
         $subType->truck_type_id = $request->truck_type_id;
         $subType->name_en = trim($request->name_en);
         $subType->name_ar = $request->filled('name_ar') ? trim($request->name_ar) : trim($request->name_en);
+        $subType->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $subType->max_payload = $request->max_payload;
         $subType->is_active = (int)$request->is_active;
         $subType->save();
@@ -81,6 +83,7 @@ class TruckSubTypeController extends Controller
             'truck_type_id' => 'required|exists:truck_types,id',
             'name_en'       => 'required|string|max:100',
             'name_ar'       => 'nullable|string|max:100',
+            'name_ur'       => 'nullable|string|max:255',
             'max_payload'   => 'nullable|numeric|min:0|max:999999.99',
             'is_active'     => 'required|in:0,1',
         ], [
@@ -91,6 +94,7 @@ class TruckSubTypeController extends Controller
         $subType->truck_type_id = $request->truck_type_id;
         $subType->name_en = trim($request->name_en);
         $subType->name_ar = $request->filled('name_ar') ? trim($request->name_ar) : trim($request->name_en);
+        $subType->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $subType->max_payload = $request->max_payload;
         $subType->is_active = (int)$request->is_active;
         $subType->save();

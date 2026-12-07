@@ -284,6 +284,26 @@ class WalletController extends Controller
         $amount = (float) $request->amount;
         $type   = $request->type;
 
+        // Enforce per-platform online payment control on mobile self-service deposits
+        // (Admin panel web controller & admin role users are never blocked)
+        $authUser = $request->user();
+        $isAdmin = $authUser && in_array(strtolower((string) ($authUser->role ?? '')), ['admin', 'super_admin'], true);
+        if (!$isAdmin && $type === 'deposit') {
+            $platform = strtolower(trim((string) (
+                $request->input('platform')
+                ?: $request->query('platform')
+                ?: $request->header('X-Platform', '')
+            )));
+
+            if (in_array($platform, ['ios', 'android'], true)
+                && !\App\Http\Controllers\PaymentControlController::isEnabledForPlatform($platform)) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Online wallet top-up is currently unavailable. Please contact Salasil administration to recharge your wallet.',
+                ], 403);
+            }
+        }
+
         // Fetch last balance
         $lastTxn = WalletTransaction::where('user_id', $userId)->latest('id')->first();
         $currentBalance = $lastTxn ? (float) $lastTxn->balance_after : 0.00;

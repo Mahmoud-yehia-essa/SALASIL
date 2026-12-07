@@ -240,6 +240,8 @@ class DriverLookupController extends Controller
         }
 
         $countryName = $driver->country?->name_en ?: ($driver->country?->name_ar ?: null);
+        $countryNameAr = $driver->country?->name_ar ?: null;
+        $countryNameUr = $driver->country?->name_ur ?: null;
 
         if ($completedTripsCount === null) {
             $counts = $this->getCompletedTripsCounts([$driver->id]);
@@ -259,6 +261,8 @@ class DriverLookupController extends Controller
             'vehicle_number'     => $plateNumber,
             'rating'             => $rating,
             'country'            => $countryName,
+            'country_ar'         => $countryNameAr,
+            'country_ur'         => $countryNameUr,
             'bank_name'          => null,
             'iban'               => null,
             'payout_destination' => 'Salasil Driver Wallet',

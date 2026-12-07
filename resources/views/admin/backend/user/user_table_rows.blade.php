@@ -55,6 +55,18 @@
         @endif
     </td>
     <td>
+        @if($user->country)
+            <span class="badge px-3 py-1 rounded-pill fw-semibold" style="background-color: rgba(16, 185, 129, 0.16); color: #34D399; border: 1px solid rgba(16, 185, 129, 0.35);">
+                <i class="bx bx-globe me-1"></i>{{ $user->country->name_en ?: $user->country->name_ar }}
+                @if($user->country->code)
+                    <span class="opacity-75 ms-1">({{ strtoupper($user->country->code) }})</span>
+                @endif
+            </span>
+        @else
+            <span class="text-slate-400">N/A</span>
+        @endif
+    </td>
+    <td>
         @if($user->role == 'company_customer')
             <span class="badge px-3 py-1 rounded-pill fw-semibold" style="background-color: rgba(6, 182, 212, 0.18); color: #38BDF8; border: 1px solid rgba(6, 182, 212, 0.4);">
                 <i class="bx bx-building-house me-1"></i> Corporate Client
@@ -124,7 +136,7 @@
 </tr>
 @empty
 <tr>
-    <td colspan="9" class="text-center py-4 text-slate-400">
+    <td colspan="10" class="text-center py-4 text-slate-400">
         <i class="bx bx-search-alt fs-1 text-slate-500 mb-2 d-block"></i>
         <span>No users or clients match the selected filter criteria.</span>
     </td>

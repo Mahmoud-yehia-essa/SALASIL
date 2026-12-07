@@ -75,6 +75,27 @@
                             @enderror
                         </div>
 
+                        <!-- Country Name Urdu (Optional) -->
+                        <div class="col-12 col-md-6">
+                            <label for="name_ur" class="form-label fw-semibold">Country Name (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                            <div class="position-relative">
+                                <input type="text" 
+                                       name="name_ur" 
+                                       id="name_ur" 
+                                       dir="rtl"
+                                       class="form-control @error('name_ur') is-invalid @enderror" 
+                                       style="direction: rtl;"
+                                       placeholder="مثال: کویت / سعودی عرب"
+                                       value="{{ old('name_ur') }}">
+                                <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none;">
+                                    <i class="bx bx-font fs-5"></i>
+                                </span>
+                            </div>
+                            @error('name_ur')
+                                <div class="invalid-feedback d-block">{{ $message }}</div>
+                            @enderror
+                        </div>
+
                         <!-- Country Code (ISO Code - Optional) -->
                         <div class="col-12 col-md-6">
                             <label for="code" class="form-label fw-semibold">Country ISO Code <small class="text-muted fw-normal">(Optional)</small></label>

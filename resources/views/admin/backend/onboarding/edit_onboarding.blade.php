@@ -81,6 +81,27 @@
                                     <div class="invalid-feedback d-block">{{ $message }}</div>
                                 @enderror
                             </div>
+
+                            <!-- Urdu Title -->
+                            <div class="col-12">
+                                <label for="title_ur" class="form-label fw-semibold">Title (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                                <div class="position-relative">
+                                    <input type="text" 
+                                           name="title_ur" 
+                                           id="title_ur" 
+                                           dir="rtl"
+                                           class="form-control @error('title_ur') is-invalid @enderror" 
+                                           style="padding-right: 48px !important;"
+                                           placeholder="مثال: تیز اور قابل اعتماد مال برداری"
+                                           value="{{ old('title_ur', $onboarding->title_ur) }}">
+                                    <span class="position-absolute text-info" style="right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
+                                        <i class="bx bx-text fs-5"></i>
+                                    </span>
+                                </div>
+                                @error('title_ur')
+                                    <div class="invalid-feedback d-block">{{ $message }}</div>
+                                @enderror
+                            </div>
                         </div>
                     </div>
 
@@ -115,6 +136,20 @@
                                           class="form-control @error('description_ar') is-invalid @enderror"
                                           placeholder="اكتب شرحاً واضحاً وموجزاً لهذه الشريحة...">{{ old('description_ar', $onboarding->description_ar) }}</textarea>
                                 @error('description_ar')
+                                    <div class="invalid-feedback d-block">{{ $message }}</div>
+                                @enderror
+                            </div>
+
+                            <!-- Urdu Description -->
+                            <div class="col-12">
+                                <label for="description_ur" class="form-label fw-semibold">Description (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                                <textarea name="description_ur" 
+                                          id="description_ur" 
+                                          dir="rtl"
+                                          rows="4"
+                                          class="form-control @error('description_ur') is-invalid @enderror"
+                                          placeholder="اس سلائیڈ کے لیے واضح اور مختصر تفصیل لکھیں...">{{ old('description_ur', $onboarding->description_ur) }}</textarea>
+                                @error('description_ur')
                                     <div class="invalid-feedback d-block">{{ $message }}</div>
                                 @enderror
                             </div>

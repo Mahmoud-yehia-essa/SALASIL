@@ -91,6 +91,9 @@
                         <td class="ps-4 fw-bold text-muted">{{ $key + 1 }}</td>
                         <td>
                             <div class="fw-bold fs-6">{{ $item->name_ar }}</div>
+                            @if(!empty($item->name_ur))
+                                <div class="text-muted small mt-1" dir="rtl">{{ $item->name_ur }}</div>
+                            @endif
                         </td>
                         <td>
                             <div class="fw-semibold text-info">{{ $item->name_en }}</div>

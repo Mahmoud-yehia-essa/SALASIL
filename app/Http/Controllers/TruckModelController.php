@@ -36,6 +36,7 @@ class TruckModelController extends Controller
             'truck_brand_id' => 'required|exists:truck_brands,id',
             'name_en'        => 'required|string|max:100',
             'name_ar'        => 'required|string|max:100',
+            'name_ur'        => 'nullable|string|max:255',
             'is_active'      => 'required|boolean',
         ], [
             'truck_brand_id.required' => 'Please select a parent brand.',
@@ -47,6 +48,7 @@ class TruckModelController extends Controller
         $model->truck_brand_id = $request->truck_brand_id;
         $model->name_en = trim($request->name_en);
         $model->name_ar = trim($request->name_ar);
+        $model->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $model->is_active = (int)$request->is_active;
         $model->save();
 
@@ -80,6 +82,7 @@ class TruckModelController extends Controller
             'truck_brand_id' => 'required|exists:truck_brands,id',
             'name_en'        => 'required|string|max:100',
             'name_ar'        => 'required|string|max:100',
+            'name_ur'        => 'nullable|string|max:255',
             'is_active'      => 'required|boolean',
         ], [
             'truck_brand_id.required' => 'Please select a parent brand.',
@@ -90,6 +93,7 @@ class TruckModelController extends Controller
         $model->truck_brand_id = $request->truck_brand_id;
         $model->name_en = trim($request->name_en);
         $model->name_ar = trim($request->name_ar);
+        $model->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $model->is_active = (int)$request->is_active;
         $model->save();
 

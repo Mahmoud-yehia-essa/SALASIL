@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use App\Mail\ResetPasswordOtpMail;
 
 class AuthController extends Controller
@@ -101,7 +102,7 @@ class AuthController extends Controller
                 'city_id'         => 'nullable|exists:cities,id',
                 'dateofbirth'     => 'nullable|date',
                 'address'         => 'nullable|string',
-                'locale'          => 'nullable|string|in:ar,en',
+                'locale'          => 'nullable|string|in:ar,en,ur',
                 'firebase_token'  => 'nullable|string',
             ];
 
@@ -124,6 +125,7 @@ class AuthController extends Controller
                 $rules['plate_country_id']         = 'nullable|integer';
                 $rules['plate_country_code']       = 'nullable|string|max:10';
                 $rules['model_year']               = 'nullable|string|max:50';
+                $rules['manufacturing_year']       = 'nullable|integer|min:1901|max:2155';
                 $rules['administrative_number']    = 'nullable|string|max:100';
                 $rules['is_main_truck']            = 'nullable';
                 $rules['license_number']           = 'nullable|string|max:255';
@@ -215,8 +217,8 @@ class AuthController extends Controller
                 } elseif ($licenseFile->getSize() > 10 * 1024 * 1024) {
                     $fileErrors['license_photo'][] = 'The license document must not exceed 10MB.';
                 } else {
-                    $ext = strtolower($licenseFile->getClientOriginalExtension());
-                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
+                    $ext = strtolower($licenseFile->getClientOriginalExtension() ?: ($licenseFile->guessExtension() ?: 'jpg'));
+                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
                     if (!in_array($ext, $allowed)) {
                         $fileErrors['license_photo'][] = 'Invalid document format. Allowed formats: ' . implode(', ', $allowed);
                     }
@@ -230,8 +232,8 @@ class AuthController extends Controller
                 } elseif ($truckRegFile->getSize() > 10 * 1024 * 1024) {
                     $fileErrors['truck_registration_photo'][] = 'The truck registration document must not exceed 10MB.';
                 } else {
-                    $ext = strtolower($truckRegFile->getClientOriginalExtension());
-                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
+                    $ext = strtolower($truckRegFile->getClientOriginalExtension() ?: ($truckRegFile->guessExtension() ?: 'jpg'));
+                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
                     if (!in_array($ext, $allowed)) {
                         $fileErrors['truck_registration_photo'][] = 'Invalid document format. Allowed formats: ' . implode(', ', $allowed);
                     }
@@ -245,8 +247,8 @@ class AuthController extends Controller
                 } elseif ($civilIdFile->getSize() > 10 * 1024 * 1024) {
                     $fileErrors['civil_id_photo'][] = 'The civil ID document must not exceed 10MB.';
                 } else {
-                    $ext = strtolower($civilIdFile->getClientOriginalExtension());
-                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
+                    $ext = strtolower($civilIdFile->getClientOriginalExtension() ?: ($civilIdFile->guessExtension() ?: 'jpg'));
+                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
                     if (!in_array($ext, $allowed)) {
                         $fileErrors['civil_id_photo'][] = 'Invalid document format. Allowed formats: ' . implode(', ', $allowed);
                     }
@@ -260,8 +262,8 @@ class AuthController extends Controller
                 } elseif ($passportFile->getSize() > 10 * 1024 * 1024) {
                     $fileErrors['passport_photo'][] = 'The passport document must not exceed 10MB.';
                 } else {
-                    $ext = strtolower($passportFile->getClientOriginalExtension());
-                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
+                    $ext = strtolower($passportFile->getClientOriginalExtension() ?: ($passportFile->guessExtension() ?: 'jpg'));
+                    $allowed = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
                     if (!in_array($ext, $allowed)) {
                         $fileErrors['passport_photo'][] = 'Invalid document format. Allowed formats: ' . implode(', ', $allowed);
                     }
@@ -280,8 +282,14 @@ class AuthController extends Controller
 
             // 2. Create User record
             $user = new User();
-            $user->fname           = trim($request->fname);
-            $user->lname           = $request->filled('lname') ? trim($request->lname) : null;
+            $cleanFname = trim($request->fname);
+            $cleanLname = $request->filled('lname') ? trim($request->lname) : null;
+            $rawFullName = trim((string) ($request->input('full_name') ?: $request->input('name', '')));
+            if ($cleanLname !== null && strcasecmp($cleanFname, $cleanLname) === 0 && $rawFullName !== '' && !str_contains($rawFullName, ' ')) {
+                $cleanLname = null;
+            }
+            $user->fname           = $cleanFname;
+            $user->lname           = $cleanLname;
             $user->email           = strtolower(trim($request->email));
             $user->phone           = $request->filled('phone') ? trim($request->phone) : null;
             $user->secondary_phone = $request->filled('secondary_phone') ? trim($request->secondary_phone) : null;
@@ -293,7 +301,12 @@ class AuthController extends Controller
             $user->city_id         = $request->filled('city_id') ? $request->city_id : null;
             $user->dateofbirth     = $request->filled('dateofbirth') ? $request->dateofbirth : null;
             $user->address         = $request->filled('address') ? trim($request->address) : null;
-            $user->locale          = $request->locale ?? 'ar';
+            $rawLocale = $request->input('locale') ?: $request->header('Accept-Language') ?: 'en';
+            $normalizedLocale = strtolower(substr(trim((string) $rawLocale), 0, 2));
+            if (!in_array($normalizedLocale, ['en', 'ar', 'ur'], true)) {
+                $normalizedLocale = 'en';
+            }
+            $user->locale          = $normalizedLocale;
             $user->firebase_token  = $request->filled('firebase_token') ? $request->firebase_token : null;
 
             // Handle user profile photo safely
@@ -360,7 +373,7 @@ class AuthController extends Controller
                 $driver->plate_number          = $resolvedPlateNumber;
                 $driver->model_year            = $request->filled('model_year') ? trim($request->model_year) : ($request->filled('manufacturing_year') ? trim($request->manufacturing_year) : null);
                 $driver->administrative_number = $request->filled('administrative_number') ? trim($request->administrative_number) : ($request->filled('max_load') ? trim($request->max_load) : null);
-                $driver->is_main_truck         = $request->has('is_main_truck') ? (bool)$request->is_main_truck : 1;
+                $driver->is_main_truck         = $request->has('is_main_truck') ? filter_var($request->is_main_truck, FILTER_VALIDATE_BOOLEAN) : true;
                 $driver->wallet_balance        = $request->filled('wallet_balance') ? $request->wallet_balance : 0.00;
                 $driver->rating                = $request->filled('rating') ? $request->rating : 5.00;
                 $driver->availability_status   = $request->availability_status ?? 'offline';
@@ -388,12 +401,23 @@ class AuthController extends Controller
                 // Populate initial default truck in driver_trucks if plate or truck type provided
                 if ($driver->truck_type_id || $driver->plate_number) {
                     try {
+                        $validSubTypeId = null;
+                        if ($request->filled('truck_sub_type_id')) {
+                            $candidateSubId = (int) $request->input('truck_sub_type_id');
+                            if ($candidateSubId > 0 && \App\Models\TruckSubType::where('id', $candidateSubId)->exists()) {
+                                $validSubTypeId = $candidateSubId;
+                            }
+                        }
+                        $parsedYear = $driver->model_year ? (int) preg_replace('/[^0-9]/', '', (string) $driver->model_year) : null;
+                        if ($parsedYear !== null && ($parsedYear < 1901 || $parsedYear > 2155)) {
+                            $parsedYear = null;
+                        }
                         $initialTruckData = [
                             'driver_id'          => $user->id,
                             'truck_type_id'      => $driver->truck_type_id ?? (\App\Models\TruckType::first()->id ?? 1),
-                            'truck_sub_type_id'  => $request->filled('truck_sub_type_id') ? (int) $request->input('truck_sub_type_id') : null,
+                            'truck_sub_type_id'  => $validSubTypeId,
                             'plate_number'       => $driver->plate_number,
-                            'manufacturing_year' => $driver->model_year ? (int)$driver->model_year : null,
+                            'manufacturing_year' => $parsedYear,
                             'is_default'         => $driver->is_main_truck ? 1 : 0,
                             'is_verified'        => 0,
                         ];
@@ -425,6 +449,15 @@ class AuthController extends Controller
             try {
                 \App\Services\AdminNotificationService::newMemberRegistered($user);
             } catch (\Throwable $ignoreAdminNotif) {}
+
+            try {
+                $brevo = app(\App\Services\BrevoMailerService::class);
+                if ($user->status === 'active') {
+                    $brevo->sendAccountApprovedEmail($user, $user->locale);
+                } else {
+                    $brevo->sendRegistrationPendingEmail($user, $user->locale);
+                }
+            } catch (\Throwable $ignoreBrevo) {}
 
             // 5. Generate Sanctum Bearer Token
             $token = $user->createToken('auth_token')->plainTextToken;
@@ -593,6 +626,101 @@ class AuthController extends Controller
             'status'  => true,
             'message' => 'Logged out successfully'
         ], 200);
+    }
+
+    /**
+     * Permanently delete the authenticated customer or driver account.
+     * Revokes all Sanctum tokens, removes uploaded files, and deletes the user record
+     * (falling back to full anonymization + deactivation if historical financial/order FKs exist).
+     */
+    public function deleteAccount(Request $request)
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unauthenticated.',
+            ], 401);
+        }
+
+        if ($user->role === 'admin') {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Admin accounts cannot be deleted from the mobile app.',
+            ], 403);
+        }
+
+        try {
+            // 1. Delete uploaded avatar & documents from public storage safely
+            if (!empty($user->photo) && file_exists(public_path('upload/user_images/' . $user->photo))) {
+                @unlink(public_path('upload/user_images/' . $user->photo));
+            }
+
+            if ($user->companyDocuments) {
+                foreach ($user->companyDocuments as $cDoc) {
+                    if (!empty($cDoc->file_path) && file_exists(public_path($cDoc->file_path))) {
+                        @unlink(public_path($cDoc->file_path));
+                    }
+                }
+            }
+
+            if ($user->driverProfile) {
+                foreach (['civil_id_front', 'civil_id_back', 'driving_license_front', 'driving_license_back', 'passport_image', 'truck_registration'] as $field) {
+                    $path = $user->driverProfile->$field;
+                    if (!empty($path) && file_exists(public_path($path))) {
+                        @unlink(public_path($path));
+                    }
+                }
+            }
+
+            // 2. Revoke all active Sanctum API tokens
+            $user->tokens()->delete();
+
+            // 3. Permanently delete user record; if restricted by historical order/invoice FKs,
+            //    anonymize all personal data and deactivate account cleanly so email/phone are freed.
+            try {
+                DB::transaction(function () use ($user) {
+                    if (method_exists($user, 'forceDelete')) {
+                        $user->forceDelete();
+                    } else {
+                        $user->delete();
+                    }
+                });
+            } catch (\Illuminate\Database\QueryException $fkException) {
+                Log::info('User delete fallback to anonymization due to relational records', [
+                    'user_id' => $user->id,
+                    'error'   => $fkException->getMessage(),
+                ]);
+
+                DB::transaction(function () use ($user) {
+                    $user->fname           = 'Deleted';
+                    $user->lname           = 'User';
+                    $user->email           = 'deleted_' . $user->id . '_' . time() . '@deleted.salasil.info';
+                    $user->phone           = null;
+                    $user->secondary_phone = null;
+                    $user->photo           = null;
+                    $user->address         = null;
+                    $user->firebase_token  = null;
+                    $user->password        = Hash::make(Str::random(40));
+                    $user->status          = 'inactive';
+                    $user->save();
+                });
+            }
+
+            return response()->json([
+                'status'  => true,
+                'message' => 'Account deleted successfully.',
+            ], 200);
+        } catch (\Throwable $e) {
+            Log::error('Delete account failed: ' . $e->getMessage(), [
+                'user_id' => $user->id,
+            ]);
+
+            return response()->json([
+                'status'  => false,
+                'message' => 'Unable to delete account right now. Please try again.',
+            ], 500);
+        }
     }
 
     /**

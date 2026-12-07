@@ -26,8 +26,13 @@ class DriverProfile extends Model
         'wallet_balance',
         'rating',
         'availability_status',
+        'app_settings',
         'verification_status',
         'rejection_reason',
+    ];
+
+    protected $casts = [
+        'app_settings' => 'array',
     ];
 
     public function user()

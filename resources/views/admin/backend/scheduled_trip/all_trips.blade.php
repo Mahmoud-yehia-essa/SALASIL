@@ -496,17 +496,30 @@ html.light-theme .detail-row .d-value {
                             @endif
                         </div>
                         <div class="text-muted" style="font-size:0.78rem;">
-                            Trucks: {{ $t->number_of_trucks ?? 1 }} | {{ $t->total_weight_ton ? $t->total_weight_ton . ' Tons' : 'No Weight' }}
+                            @if(($t->number_of_trucks ?? 0) <= 0 || ($t->total_capacity ?? 0) <= 0 || ($t->total_capacity ?? 0) >= 999)
+                                <span class="text-success fw-semibold">Trucks: Open (Customer)</span>
+                            @else
+                                Trucks: {{ $t->number_of_trucks }}
+                            @endif
+                            | {{ $t->total_weight_ton ? $t->total_weight_ton . ' Tons' : 'No Weight' }}
                         </div>
                         <div class="mt-1 d-flex flex-wrap gap-1">
-                            @if($t->customs_clearance)
-                            <span class="badge bg-success bg-opacity-25 text-success border border-success border-opacity-25" style="font-size:0.7rem; color:#34D399 !important;">
-                                <i class="bx bx-check-shield me-1"></i>Customs: Yes
-                            </span>
-                            @else
-                            <span class="badge bg-secondary bg-opacity-25 text-slate-400 border border-secondary border-opacity-25" style="font-size:0.7rem;">
-                                <i class="bx bx-x-circle me-1"></i>Customs: No
-                            </span>
+                            @php
+                                $isIntlRoute = $t->route && (
+                                    strtolower((string) $t->route->quote_type) === 'international'
+                                    || ($t->route->origin_country_id && $t->route->destination_country_id && (int) $t->route->origin_country_id !== (int) $t->route->destination_country_id)
+                                );
+                            @endphp
+                            @if($isIntlRoute)
+                                @if($t->customs_clearance)
+                                <span class="badge bg-success bg-opacity-25 text-success border border-success border-opacity-25" style="font-size:0.7rem; color:#34D399 !important;">
+                                    <i class="bx bx-check-shield me-1"></i>Customs: Yes
+                                </span>
+                                @else
+                                <span class="badge bg-secondary bg-opacity-25 text-slate-400 border border-secondary border-opacity-25" style="font-size:0.7rem;">
+                                    <i class="bx bx-x-circle me-1"></i>Customs: No
+                                </span>
+                                @endif
                             @endif
                             @if(!empty($t->required_documents) && is_array($t->required_documents) && count($t->required_documents) > 0)
                             <span class="badge bg-purple bg-opacity-25 text-purple border border-purple border-opacity-25" style="font-size:0.7rem; color: #C084FC !important;">
@@ -688,9 +701,10 @@ html.light-theme .detail-row .d-value {
         html += '<div class="detail-card-grid"><div class="row g-2">';
         html += dRow('Truck Type', t.truck_type);
         html += dRow('Truck Sub-Type', t.truck_sub_type);
-        html += dRow('Number of Trucks', t.number_of_trucks);
+        var isOpenCap = (t.is_unlimited_capacity || t.number_of_trucks <= 0 || t.total_capacity <= 0 || t.available_capacity >= 999 || t.total_capacity >= 999);
+        html += dRow('Number of Trucks', isOpenCap ? '<span class="text-success fw-bold"><i class="bx bx-infinite me-1"></i>Open (Customer-defined)</span>' : t.number_of_trucks);
         html += dRow('Total Approx. Weight', t.total_weight_ton);
-        var capStr = (t.available_capacity >= 999 || t.total_capacity >= 999) ? '<span class="text-success fw-bold"><i class="bx bx-infinite me-1"></i>Open (مفتوح بدون تحديد)</span>' : (t.available_capacity + ' / ' + t.total_capacity + ' Available');
+        var capStr = isOpenCap ? '<span class="text-success fw-bold"><i class="bx bx-infinite me-1"></i>Open (مفتوح حسب طلب العميل)</span>' : (t.available_capacity + ' / ' + t.total_capacity + ' Available');
         html += dRow('Booking Capacity', capStr);
         html += dRow('Customer Price', '<strong class="text-warning">KWD ' + t.price + '</strong>');
         var drvPriceStr = t.driver_price ? ('<strong class="text-info">KWD ' + t.driver_price + '</strong>') : '<span class="text-muted">Same as customer price (KWD ' + t.price + ')</span>';
@@ -698,7 +712,9 @@ html.light-theme .detail-row .d-value {
         var payTypeStr = (t.driver_payment_type === 'split_50_50') ? '<span class="badge bg-info text-dark">50% Start + 50% Completion</span>' : '<span class="badge bg-success">100% Upon Completion</span>';
         html += dRow('Driver Payment Schedule', payTypeStr);
         html += dRow('Fleet Early Override', t.fleet_override ? '<span class="badge bg-warning text-dark">Enabled</span>' : '<span class="badge bg-secondary">Disabled (Wait All Trucks)</span>');
-        html += dRow('Customs Clearance', t.customs_clearance ? '<span class="text-success fw-bold"><i class="bx bx-check-shield me-1"></i>Included (Yes)</span>' : '<span class="text-secondary"><i class="bx bx-x-circle me-1"></i>Not Included (No)</span>');
+        if ((t.quote_type || '').toLowerCase() === 'international') {
+            html += dRow('Customs Clearance', t.customs_clearance ? '<span class="text-success fw-bold"><i class="bx bx-check-shield me-1"></i>Included (Yes)</span>' : '<span class="text-secondary"><i class="bx bx-x-circle me-1"></i>Not Included (No)</span>');
+        }
         if (t.notes) {
             html += dRow('Cargo / Trip Notes', t.notes);
         }

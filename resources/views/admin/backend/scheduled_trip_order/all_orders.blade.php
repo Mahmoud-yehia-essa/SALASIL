@@ -750,12 +750,21 @@ html.light-theme #podDetailsModal .btn-close-white {
         html += '<div class="detail-item"><div class="lbl">Customer</div><div class="val">' + (cust.fname || '—') + ' ' + (cust.lname || '') + '</div></div>';
         html += '<div class="detail-item"><div class="lbl">Email</div><div class="val">' + (cust.email || '—') + '</div></div>';
         html += '<div class="detail-item"><div class="lbl">Phone</div><div class="val">' + (cust.phone || '—') + '</div></div>';
+        if (o.notes && String(o.notes).trim() !== '') {
+            var safeNotes = $('<div>').text(String(o.notes)).html();
+            html += '<div class="detail-item" style="grid-column: span 2;"><div class="lbl">Customer Notes &amp; Special Requests (ملاحظات العميل)</div><div class="val text-info" style="white-space: pre-wrap;">' + safeNotes + '</div></div>';
+        }
         html += '</div>';
 
         // Section 3: Cargo & Truck
         html += '<div class="detail-sec-title"><i class="bx bx-package me-1"></i>Cargo & Truck Specs</div>';
         html += '<div class="detail-grid-box">';
         html += '<div class="detail-item"><div class="lbl">Cargo Label</div><div class="val text-white">' + (o.shipment_name || '—') + '</div></div>';
+        var goodsDesc = o.goods_description || o.shipment_description || '';
+        if (String(goodsDesc).trim() !== '') {
+            var safeGoodsDesc = $('<div>').text(String(goodsDesc)).html();
+            html += '<div class="detail-item" style="grid-column: span 2;"><div class="lbl">Goods &amp; Packaging Description (وصف البضاعة ومواصفات التغليف)</div><div class="val text-warning" style="white-space: pre-wrap;">' + safeGoodsDesc + '</div></div>';
+        }
         html += '<div class="detail-item"><div class="lbl">Packages Count</div><div class="val">' + (o.packages_count || 1) + ' Pcs</div></div>';
         html += '<div class="detail-item"><div class="lbl">Total Weight</div><div class="val">' + (o.weight ? (o.weight + ' Tons') : '—') + '</div></div>';
         html += '<div class="detail-item"><div class="lbl">Dimensions (LxWxH)</div><div class="val">' + (o.length||0) + ' x ' + (o.width||0) + ' x ' + (o.height||0) + ' cm</div></div>';

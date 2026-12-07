@@ -38,6 +38,7 @@ class CityController extends Controller
             'country_id' => 'required|exists:countries,id',
             'name_ar' => 'required|string|max:100',
             'name_en' => 'required|string|max:100',
+            'name_ur' => 'nullable|string|max:255',
             'is_active' => 'nullable|boolean',
         ], [
             'country_id.required' => 'Please select a country.',
@@ -49,6 +50,7 @@ class CityController extends Controller
         $city->country_id = $request->country_id;
         $city->name_ar = trim($request->name_ar);
         $city->name_en = trim($request->name_en);
+        $city->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $city->is_active = $request->has('is_active') ? (int)$request->is_active : 1;
         $city->save();
 
@@ -83,6 +85,7 @@ class CityController extends Controller
             'country_id' => 'required|exists:countries,id',
             'name_ar' => 'required|string|max:100',
             'name_en' => 'required|string|max:100',
+            'name_ur' => 'nullable|string|max:255',
             'is_active' => 'nullable|boolean',
         ], [
             'country_id.required' => 'Please select a country.',
@@ -93,6 +96,7 @@ class CityController extends Controller
         $city->country_id = $request->country_id;
         $city->name_ar = trim($request->name_ar);
         $city->name_en = trim($request->name_en);
+        $city->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $city->is_active = $request->has('is_active') ? (int)$request->is_active : 1;
         $city->save();
 

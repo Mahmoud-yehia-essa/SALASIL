@@ -33,6 +33,7 @@ class TruckTypeController extends Controller
         $request->validate([
             'name_en'    => 'required|string|max:255',
             'name_ar'    => 'nullable|string|max:255',
+            'name_ur'    => 'nullable|string|max:255',
             'max_weight' => 'nullable|numeric|min:0|max:999999.99',
             'status'     => 'required|in:active,inactive',
             'photo'      => 'nullable|image|mimes:jpeg,png,jpg,gif,svg,webp|max:2048',
@@ -43,6 +44,7 @@ class TruckTypeController extends Controller
         $truckType = new TruckType();
         $truckType->name_en = trim($request->name_en);
         $truckType->name_ar = $request->filled('name_ar') ? trim($request->name_ar) : trim($request->name_en);
+        $truckType->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $truckType->max_weight = $request->max_weight;
         $truckType->status = $request->status;
 
@@ -83,6 +85,7 @@ class TruckTypeController extends Controller
         $request->validate([
             'name_en'    => 'required|string|max:255',
             'name_ar'    => 'nullable|string|max:255',
+            'name_ur'    => 'nullable|string|max:255',
             'max_weight' => 'nullable|numeric|min:0|max:999999.99',
             'status'     => 'required|in:active,inactive',
             'photo'      => 'nullable|image|mimes:jpeg,png,jpg,gif,svg,webp|max:2048',
@@ -92,6 +95,7 @@ class TruckTypeController extends Controller
 
         $truckType->name_en = trim($request->name_en);
         $truckType->name_ar = $request->filled('name_ar') ? trim($request->name_ar) : trim($request->name_en);
+        $truckType->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $truckType->max_weight = $request->max_weight;
         $truckType->status = $request->status;
 

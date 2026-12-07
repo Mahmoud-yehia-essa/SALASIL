@@ -36,8 +36,10 @@ class CompanyDocumentController extends Controller
         $request->validate([
             'name_ar'        => 'required|string|max:150',
             'name_en'        => 'required|string|max:150',
+            'name_ur'        => 'nullable|string|max:255',
             'description_ar' => 'nullable|string',
             'description_en' => 'nullable|string',
+            'description_ur' => 'nullable|string',
             'is_required'    => 'nullable|boolean',
             'is_active'      => 'nullable|boolean',
             'sort_order'     => 'nullable|integer',
@@ -49,8 +51,10 @@ class CompanyDocumentController extends Controller
         $doc = new CompanyRequiredDocument();
         $doc->name_ar        = trim($request->name_ar);
         $doc->name_en        = trim($request->name_en);
+        $doc->name_ur        = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $doc->description_ar = $request->description_ar ? trim($request->description_ar) : null;
         $doc->description_en = $request->description_en ? trim($request->description_en) : null;
+        $doc->description_ur = $request->filled('description_ur') ? trim($request->description_ur) : null;
         $doc->is_required    = $request->has('is_required') ? (bool)$request->is_required : true;
         $doc->is_active      = $request->has('is_active') ? (bool)$request->is_active : true;
         $doc->sort_order     = $request->sort_order ? (int)$request->sort_order : 0;
@@ -84,8 +88,10 @@ class CompanyDocumentController extends Controller
         $request->validate([
             'name_ar'        => 'required|string|max:150',
             'name_en'        => 'required|string|max:150',
+            'name_ur'        => 'nullable|string|max:255',
             'description_ar' => 'nullable|string',
             'description_en' => 'nullable|string',
+            'description_ur' => 'nullable|string',
             'is_required'    => 'nullable|boolean',
             'is_active'      => 'nullable|boolean',
             'sort_order'     => 'nullable|integer',
@@ -93,8 +99,10 @@ class CompanyDocumentController extends Controller
 
         $doc->name_ar        = trim($request->name_ar);
         $doc->name_en        = trim($request->name_en);
+        $doc->name_ur        = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $doc->description_ar = $request->description_ar ? trim($request->description_ar) : null;
         $doc->description_en = $request->description_en ? trim($request->description_en) : null;
+        $doc->description_ur = $request->filled('description_ur') ? trim($request->description_ur) : null;
         $doc->is_required    = $request->has('is_required') ? (bool)$request->is_required : false;
         $doc->is_active      = $request->has('is_active') ? (bool)$request->is_active : false;
         $doc->sort_order     = $request->sort_order ? (int)$request->sort_order : 0;

@@ -34,6 +34,9 @@ use App\Http\Controllers\Api\SupportSettingController;
 use App\Http\Controllers\Api\DriverLookupController;
 use App\Http\Controllers\Api\DriverHomeController;
 use App\Http\Controllers\Api\NotificationController;
+use App\Http\Controllers\Api\AppSettingsController;
+use App\Http\Controllers\Api\AppUpdateController as ApiAppUpdateController;
+use App\Http\Controllers\Api\AppMaintenanceController as ApiAppMaintenanceController;
 
 
 /*
@@ -62,7 +65,9 @@ Route::get('/driver/home-stats', [DriverHomeController::class, 'homeStats']);
 Route::get('/driver/stats', [DriverHomeController::class, 'homeStats']);
 Route::get('/driver/active-trips', [DriverHomeController::class, 'activeTrips']);
 Route::get('/driver/completed-trips', [DriverHomeController::class, 'completedTrips']);
+Route::get('/driver/rejected-trips', [DriverHomeController::class, 'rejectedTrips']);
 Route::get('/driver/earnings-history', [DriverHomeController::class, 'earningsHistory']);
+Route::post('/driver/withdraw', [DriverHomeController::class, 'requestWithdrawal']);
 Route::post('/driver/trips/{id}/complete', [DriverHomeController::class, 'completeTrip']);
 Route::get('/driver/trip-requests', [DriverHomeController::class, 'tripRequests']);
 Route::get('/driver/trip-requests/{id}', [DriverHomeController::class, 'tripDetails']);
@@ -72,6 +77,8 @@ Route::post('/driver/trips/{id}/stage', [DriverHomeController::class, 'updateTri
 Route::get('/driver/documents', [DriverHomeController::class, 'driverDocuments']);
 Route::post('/driver/documents/update', [DriverHomeController::class, 'updateDriverDocument']);
 Route::post('/driver/profile/update', [DriverHomeController::class, 'updateProfile']);
+Route::get('/driver/settings', [DriverHomeController::class, 'getDriverSettings']);
+Route::post('/driver/settings', [DriverHomeController::class, 'updateDriverSettings']);
 Route::get('/driver/truck', [DriverHomeController::class, 'getDriverTruck']);
 Route::post('/driver/truck/update', [DriverHomeController::class, 'updateDriverTruck']);
 Route::get('/driver/trucks', [DriverHomeController::class, 'getDriverTrucks']);
@@ -85,6 +92,9 @@ Route::delete('/driver/notifications/clear-all', [DriverHomeController::class, '
 Route::post('/driver/notifications/{id}/read', [DriverHomeController::class, 'markNotificationRead']);
 Route::delete('/driver/notifications/{id}', [DriverHomeController::class, 'deleteNotification']);
 
+Route::get('/settings/app', [AppSettingsController::class, 'index']);
+Route::get('/app-update/check', [ApiAppUpdateController::class, 'check']);
+Route::get('/app-maintenance/check', [ApiAppMaintenanceController::class, 'check']);
 Route::get('/about-settings', [AboutSalasilSettingController::class, 'getSettings']);
 Route::get('/faqs', [ApiFaqController::class, 'index']);
 Route::get('/support-settings', [SupportSettingController::class, 'getSettings']);
@@ -132,6 +142,7 @@ Route::get('/routes/{id}', [ApiRouteController::class, 'show']);
 Route::get('/scheduled-trips', [ScheduledTripController::class, 'index']);
 Route::get('/scheduled-trips/statistics', [ScheduledTripController::class, 'statistics']);
 Route::get('/scheduled-trips/{id}', [ScheduledTripController::class, 'show']);
+Route::post('/quote-feedback', [\App\Http\Controllers\Api\QuoteFeedbackController::class, 'store']);
 Route::get('/scheduled-trip-orders/my-orders', [ApiScheduledTripOrderController::class, 'myOrders']);
 Route::get('/invoices/my-invoices', [InvoiceController::class, 'myInvoices'])->middleware('auth:sanctum');
 Route::get('/invoices/{id}', [InvoiceController::class, 'show'])->where('id', '[0-9]+');
@@ -146,6 +157,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/support-tickets', [ApiSupportTicketController::class, 'myTickets']);
     Route::get('/support-tickets/{id}', [ApiSupportTicketController::class, 'show']);
     Route::post('/logout', [AuthController::class, 'logout']);
+    Route::match(['delete', 'post'], '/delete-account', [AuthController::class, 'deleteAccount']);
 
     // User Address Book Management
     Route::get('/user-addresses', [UserAddressController::class, 'index']);

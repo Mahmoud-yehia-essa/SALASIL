@@ -15,10 +15,10 @@ class RouteController extends Controller
     public function index(Request $request)
     {
         $query = Route::with([
-            'originCountry:id,name_ar,name_en,code',
-            'originCity:id,name_ar,name_en,country_id',
-            'destinationCountry:id,name_ar,name_en,code',
-            'destinationCity:id,name_ar,name_en,country_id',
+            'originCountry:id,name_ar,name_en,name_ur,code',
+            'originCity:id,name_ar,name_en,name_ur,country_id',
+            'destinationCountry:id,name_ar,name_en,name_ur,code',
+            'destinationCity:id,name_ar,name_en,name_ur,country_id',
         ])->withCount('scheduledTrips')->latest();
 
         if ($request->filled('quote_type')) {

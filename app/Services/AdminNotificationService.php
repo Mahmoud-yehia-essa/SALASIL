@@ -181,4 +181,48 @@ class AdminNotificationService
             ],
         ]);
     }
+
+    /**
+     * Notify admins when a customer submits rate/quote rejection feedback ("Not the right option").
+     */
+    public static function newQuoteFeedback($feedback)
+    {
+        $sender = $feedback->user_name
+            ?: ($feedback->user ? trim(($feedback->user->fname ?? '') . ' ' . ($feedback->user->lname ?? '')) : 'Customer');
+        if (empty($sender)) {
+            $sender = $feedback->user_email ?: ($feedback->user_phone ?: 'Customer');
+        }
+
+        $routeParts = array_filter([$feedback->from_city, $feedback->to_city]);
+        $routeText = count($routeParts) === 2 ? implode(' -> ', $routeParts) : ($routeParts[0] ?? 'Scheduled Trip');
+        $priceText = $feedback->quoted_price !== null
+            ? number_format((float) $feedback->quoted_price, 3) . ' ' . ($feedback->currency ?: 'KWD')
+            : '';
+
+        $reasonMap = [
+            'not_ready'     => 'Shipment Not Ready',
+            'expensive'     => 'Price Too High',
+            'just_checking' => 'Just Inquiring',
+        ];
+        $reasonEn = $reasonMap[$feedback->reason_code] ?? ($feedback->reason_label ?: 'Quote Feedback');
+
+        self::send([
+            'type'         => 'quote_feedback',
+            'title'        => "Quote Feedback: {$reasonEn}",
+            'title_en'     => "Quote Feedback: {$reasonEn}",
+            'message'      => "{$sender} ({$routeText}" . ($priceText ? " · {$priceText}" : '') . "): {$feedback->reason_label}",
+            'target_url'   => route('all.quote.feedbacks', [], false),
+            'icon'         => 'bx-message-square-error',
+            'icon_bg'      => 'rgba(245, 158, 11, 0.15)',
+            'icon_color'   => '#F59E0B',
+            'status'       => 'warning',
+            'reference_id' => $feedback->id,
+            'metadata'     => [
+                'feedback_id'       => $feedback->id,
+                'reason_code'       => $feedback->reason_code,
+                'scheduled_trip_id' => $feedback->scheduled_trip_id,
+                'user_id'           => $feedback->user_id,
+            ],
+        ]);
+    }
 }

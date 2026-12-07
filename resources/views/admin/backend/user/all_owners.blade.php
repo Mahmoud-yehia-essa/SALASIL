@@ -112,7 +112,7 @@
 
         <div class="row g-3 align-items-end">
             <!-- 1. Filter by Role -->
-            <div class="col-12 col-sm-6 col-lg-4">
+            <div class="col-12 col-sm-6 col-lg-3">
                 <label for="filter_role" class="form-label fw-semibold text-slate-300 fs-7 mb-1">User Role</label>
                 <div class="position-relative">
                     <select id="filter_role" class="form-select user-filter-control rounded-3">
@@ -126,7 +126,7 @@
             </div>
 
             <!-- 2. Filter by Status -->
-            <div class="col-12 col-sm-6 col-lg-4">
+            <div class="col-12 col-sm-6 col-lg-3">
                 <label for="filter_status" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Account Status</label>
                 <div class="position-relative">
                     <select id="filter_status" class="form-select user-filter-control rounded-3">
@@ -139,8 +139,23 @@
                 </div>
             </div>
 
-            <!-- 3. Search Keyword Input -->
-            <div class="col-12 col-sm-6 col-lg-4">
+            <!-- 3. Filter by Country -->
+            <div class="col-12 col-sm-6 col-lg-3">
+                <label for="filter_country" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Country</label>
+                <div class="position-relative">
+                    <select id="filter_country" class="form-select user-filter-control rounded-3">
+                        <option value="">All Countries</option>
+                        @foreach($countries ?? [] as $country)
+                            <option value="{{ $country->id }}" {{ request('country_id') == $country->id ? 'selected' : '' }}>
+                                {{ $country->name_en }}{{ $country->name_ar ? ' - ' . $country->name_ar : '' }}
+                            </option>
+                        @endforeach
+                    </select>
+                </div>
+            </div>
+
+            <!-- 4. Search Keyword Input -->
+            <div class="col-12 col-sm-6 col-lg-3">
                 <label for="filter_search" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Search Keywords</label>
                 <div class="input-group">
                     <input type="text" id="filter_search" class="form-control rounded-start-3" placeholder="Code (DR-30404), name, email, phone..." value="{{ request('search') }}">
@@ -178,6 +193,7 @@
                         <th>Client Name</th>
                         <th>Email Address</th>
                         <th>Phone</th>
+                        <th>Country</th>
                         <th>Account Role</th>
                         <th style="width: 165px;">Status</th>
                         <th>Joined Date</th>
@@ -264,7 +280,7 @@
         });
 
         // Listen for changes on filter selects
-        $('#filter_role, #filter_status').on('change', function() {
+        $('#filter_role, #filter_status, #filter_country').on('change', function() {
             fetchFilteredUsers();
         });
 
@@ -283,6 +299,7 @@
         $('#btn_reset_filters').on('click', function() {
             $('#filter_role').val('');
             $('#filter_status').val('');
+            $('#filter_country').val('');
             $('#filter_search').val('');
             fetchFilteredUsers();
         });
@@ -290,6 +307,7 @@
         function fetchFilteredUsers() {
             var role = $('#filter_role').val();
             var status = $('#filter_status').val();
+            var country_id = $('#filter_country').val();
             var search = $('#filter_search').val();
 
             // Opacity effect while loading AJAX
@@ -302,6 +320,7 @@
                     _token: csrfToken,
                     role: role,
                     status: status,
+                    country_id: country_id,
                     search: search
                 },
                 dataType: "json",

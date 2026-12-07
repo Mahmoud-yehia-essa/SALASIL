@@ -33,6 +33,7 @@ class TruckBrandController extends Controller
         $request->validate([
             'name_en'   => 'required|string|max:100',
             'name_ar'   => 'required|string|max:100',
+            'name_ur'   => 'nullable|string|max:255',
             'is_active' => 'required|boolean',
         ], [
             'name_en.required' => 'Brand name in English is required.',
@@ -42,6 +43,7 @@ class TruckBrandController extends Controller
         $brand = new TruckBrand();
         $brand->name_en = trim($request->name_en);
         $brand->name_ar = trim($request->name_ar);
+        $brand->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $brand->is_active = (int)$request->is_active;
         $brand->save();
 
@@ -73,6 +75,7 @@ class TruckBrandController extends Controller
         $request->validate([
             'name_en'   => 'required|string|max:100',
             'name_ar'   => 'required|string|max:100',
+            'name_ur'   => 'nullable|string|max:255',
             'is_active' => 'required|boolean',
         ], [
             'name_en.required' => 'Brand name in English is required.',
@@ -81,6 +84,7 @@ class TruckBrandController extends Controller
 
         $brand->name_en = trim($request->name_en);
         $brand->name_ar = trim($request->name_ar);
+        $brand->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $brand->is_active = (int)$request->is_active;
         $brand->save();
 

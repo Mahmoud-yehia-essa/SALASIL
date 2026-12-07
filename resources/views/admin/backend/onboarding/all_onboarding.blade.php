@@ -148,6 +148,9 @@
                                 @if(!empty($item->title_ar))
                                     <small class="text-info" dir="rtl" style="font-size: 0.85rem;">{{ $item->title_ar }}</small>
                                 @endif
+                                @if(!empty($item->title_ur))
+                                    <small class="text-slate-400" dir="rtl" style="font-size: 0.85rem;">{{ $item->title_ur }}</small>
+                                @endif
                             </div>
                         </td>
 
@@ -162,6 +165,10 @@
 
                                 @if(!empty($item->description_ar))
                                     <small class="text-slate-400 fs-8 text-truncate" dir="rtl" title="{{ $item->description_ar }}">{{ Str::limit($item->description_ar, 60) }}</small>
+                                @endif
+
+                                @if(!empty($item->description_ur))
+                                    <small class="text-slate-400 fs-8 text-truncate" dir="rtl" title="{{ $item->description_ur }}">{{ Str::limit($item->description_ur, 60) }}</small>
                                 @endif
                             </div>
                         </td>

@@ -129,6 +129,19 @@
                 <li><a href="{{ route('all.scheduled.trips') }}"><i class='bx bx-radio-circle'></i>All Scheduled Trips</a></li>
                 <li><a href="{{ route('add.scheduled.trip.order') }}"><i class='bx bx-radio-circle'></i>Add Trip Order</a></li>
                 <li><a href="{{ route('all.scheduled.trip.orders') }}"><i class='bx bx-radio-circle'></i>All Trip Orders</a></li>
+                <li>
+                    <a href="{{ route('all.quote.feedbacks') }}">
+                        <i class='bx bx-radio-circle'></i>Rate Feedback
+                        @php
+                            $newFeedbackCount = \Illuminate\Support\Facades\Schema::hasTable('quote_feedbacks')
+                                ? \App\Models\QuoteFeedback::where('status', 'new')->count()
+                                : 0;
+                        @endphp
+                        @if($newFeedbackCount > 0)
+                            <span class="badge bg-warning text-dark rounded-pill ms-1" style="font-size:0.7rem;">{{ $newFeedbackCount }}</span>
+                        @endif
+                    </a>
+                </li>
             </ul>
         </li>
 
@@ -157,7 +170,28 @@
             </ul>
         </li>
 
+        <li>
+            <a href="{{ route('admin.payment.controls') }}">
+                <div class="parent-icon"><i class='bx bx-credit-card-front text-info'></i></div>
+                <div class="menu-title">Payment Controls</div>
+            </a>
+        </li>
+
         <li class="menu-label">App Content & Settings</li>
+
+        <li>
+            <a href="{{ route('admin.app.updates') }}">
+                <div class="parent-icon"><i class='bx bx-cloud-download text-info'></i></div>
+                <div class="menu-title">App Updates</div>
+            </a>
+        </li>
+
+        <li>
+            <a href="{{ route('admin.app.maintenance') }}">
+                <div class="parent-icon"><i class='bx bx-wrench text-warning'></i></div>
+                <div class="menu-title">Maintenance Mode</div>
+            </a>
+        </li>
 
         <li>
             <a href="javascript:;" class="has-arrow" aria-expanded="false">

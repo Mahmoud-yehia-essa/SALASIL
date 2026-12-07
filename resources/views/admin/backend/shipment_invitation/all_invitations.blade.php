@@ -473,6 +473,19 @@ html.light-theme #rejectionModal .bg-dark {
                                         </span>
                                     @endif
                                 </div>
+                                @if($inv->status === 'rejected' && !empty($inv->rejection_reason))
+                                    <div class="mt-1">
+                                        <span class="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25 text-truncate d-inline-block"
+                                              style="max-width: 210px; font-size: 0.74rem; font-weight: 500; cursor: pointer;"
+                                              data-driver="{{ $inv->driver->fname ?? 'Driver' }} {{ $inv->driver->lname ?? '' }}"
+                                              data-shipment="#{{ $inv->shipment_id }} — {{ $inv->shipment->shipment_name ?? 'Shipment' }}"
+                                              data-reason="{{ $inv->rejection_reason }}"
+                                              onclick="openRejectionReasonModal(this)"
+                                              title="{{ $inv->rejection_reason }}">
+                                            <i class="bx bx-message-detail me-1"></i>{{ $inv->rejection_reason }}
+                                        </span>
+                                    </div>
+                                @endif
                             </td>
 
                             {{-- Sent At --}}

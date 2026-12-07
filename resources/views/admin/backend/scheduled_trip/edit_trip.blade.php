@@ -338,7 +338,11 @@ html.light-theme .btn-customs-toggle.active-no {
                     <select name="route_id" id="route_id" class="form-select">
                         <option value="">-- Select a Fixed Route --</option>
                         @foreach($routes as $rt)
-                            <option value="{{ $rt->id }}" {{ $trip->route_id == $rt->id ? 'selected' : '' }}>
+                            <option value="{{ $rt->id }}"
+                                    data-quote-type="{{ strtolower($rt->quote_type ?? '') }}"
+                                    data-origin-country="{{ $rt->origin_country_id ?? '' }}"
+                                    data-destination-country="{{ $rt->destination_country_id ?? '' }}"
+                                    {{ $trip->route_id == $rt->id ? 'selected' : '' }}>
                                 Route #{{ $rt->id }}: {{ $rt->originCity->name_en ?? 'Origin' }} ({{ $rt->originCountry->name_en ?? '' }}) ➔ {{ $rt->destinationCity->name_en ?? 'Destination' }} ({{ $rt->destinationCountry->name_en ?? '' }}) [{{ ucfirst($rt->quote_type) }}]
                             </option>
                         @endforeach
@@ -380,8 +384,9 @@ html.light-theme .btn-customs-toggle.active-no {
                     </select>
                 </div>
                 <div class="col-12 col-md-6">
-                    <label class="form-label">Number of Trucks <span class="text-danger">*</span></label>
-                    <input type="number" name="number_of_trucks" id="number_of_trucks" class="form-control" placeholder="1" value="{{ old('number_of_trucks', $trip->number_of_trucks) }}" min="1">
+                    <label class="form-label">Number of Trucks <small class="text-muted">(Optional · Leave empty for customer-defined)</small></label>
+                    <input type="number" name="number_of_trucks" id="number_of_trucks" class="form-control" placeholder="Open (Customer chooses at booking)" value="{{ old('number_of_trucks', ($trip->number_of_trucks ?? 0) > 0 ? $trip->number_of_trucks : '') }}" min="1">
+                    <small class="text-muted d-block mt-1">اتركه فارغاً ليحدد العميل عدد الشاحنات المطلوبة بحرية (أو أدخل رقماً لوضع حد أقصى).</small>
                 </div>
                 <div class="col-12 col-md-6">
                     <label class="form-label">Total Approx. Weight (Tons)</label>
@@ -421,11 +426,11 @@ html.light-theme .btn-customs-toggle.active-no {
                     </select>
                 </div>
 
-                {{-- Customs Clearance Toggle (As in App Search) --}}
-                <div class="col-12 col-md-6">
+                {{-- Customs Clearance Toggle (International Routes Only) --}}
+                <div class="col-12 col-md-6" id="customs_clearance_wrapper">
                     <label class="form-label d-flex justify-content-between align-items-center">
                         <span><i class="bx bx-shield-quarter text-info me-1"></i>Customs Clearance <span class="text-info">(التخليص الجمركي)</span></span>
-                        <small class="text-muted">Matches App Search</small>
+                        <small class="text-muted">International Only</small>
                     </label>
                     @php $isCustoms = old('customs_clearance', $trip->customs_clearance ? 1 : 0); @endphp
                     <input type="hidden" name="customs_clearance" id="customs_clearance_input" value="{{ $isCustoms }}">
@@ -447,10 +452,18 @@ html.light-theme .btn-customs-toggle.active-no {
                     </div>
                 </div>
 
-                {{-- Cargo & Carrier Notes --}}
-                <div class="col-12 col-md-6">
-                    <label class="form-label">Cargo & Carrier Notes (ملاحظات الشحنة والرحلة)</label>
-                    <textarea name="notes" class="form-control" rows="2" style="height:58px;" placeholder="Any extra details for the carrier (optional)...">{{ old('notes', $trip->notes) }}</textarea>
+                {{-- Cargo & Carrier Notes (EN / AR / UR) --}}
+                <div class="col-12 col-md-4">
+                    <label class="form-label">Admin Notes (English)</label>
+                    <textarea name="notes" class="form-control" rows="2" style="height:68px;" placeholder="Notes shown to customers in English (optional)...">{{ old('notes', $trip->notes) }}</textarea>
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label">ملاحظات الإدارة (عربي)</label>
+                    <textarea name="notes_ar" dir="rtl" class="form-control" rows="2" style="height:68px;" placeholder="ملاحظات تظهر للعميل باللغة العربية (اختياري)...">{{ old('notes_ar', $trip->notes_ar) }}</textarea>
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label">انتظامیہ کے نوٹس (اردو)</label>
+                    <textarea name="notes_ur" dir="rtl" class="form-control" rows="2" style="height:68px;" placeholder="اردو میں کسٹمر کے لیے نوٹس (اختیاری)...">{{ old('notes_ur', $trip->notes_ur) }}</textarea>
                 </div>
             </div>
 
@@ -834,7 +847,29 @@ $(document).ready(function() {
         });
     });
 
-    // Customs clearance toggle handler (Matching App)
+    // Customs clearance toggle handler (International Routes Only)
+    function syncCustomsClearanceVisibility() {
+        var $opt = $('#route_id option:selected');
+        var routeVal = $('#route_id').val();
+        var quoteType = ($opt.data('quote-type') || '').toString().toLowerCase();
+        var originC = ($opt.data('origin-country') || '').toString();
+        var destC = ($opt.data('destination-country') || '').toString();
+        var isInternational = Boolean(routeVal) && (quoteType === 'international' || (originC && destC && originC !== destC));
+
+        if (isInternational) {
+            $('#customs_clearance_wrapper').show();
+            var activeBtn = $('.btn-customs-toggle.active-yes, .btn-customs-toggle.active-no').first();
+            var val = activeBtn.length ? activeBtn.data('val') : 1;
+            $('#customs_clearance_input').val(val);
+        } else {
+            $('#customs_clearance_wrapper').hide();
+            $('#customs_clearance_input').val(0);
+        }
+    }
+
+    $('#route_id').on('change', syncCustomsClearanceVisibility);
+    syncCustomsClearanceVisibility();
+
     $(document).on('click', '.btn-customs-toggle', function() {
         var val = $(this).data('val');
         $('#customs_clearance_input').val(val);

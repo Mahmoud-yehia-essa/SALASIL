@@ -14,8 +14,10 @@ class OnboardingScreen extends Model
     protected $fillable = [
         "title_en",
         "title_ar",
+        "title_ur",
         "description_en",
         "description_ar",
+        "description_ur",
         "image",
         "app_type",
         "sort_order",

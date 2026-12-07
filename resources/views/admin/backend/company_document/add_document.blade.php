@@ -34,6 +34,14 @@
                         @enderror
                     </div>
 
+                    <div class="col-12">
+                        <label class="form-label fw-semibold">Name (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                        <input type="text" name="name_ur" dir="rtl" class="form-control rounded-3 @error('name_ur') is-invalid @enderror" placeholder="مثال: تجارتی رجسٹریشن" value="{{ old('name_ur') }}">
+                        @error('name_ur')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
+                    </div>
+
                     <div class="col-md-6">
                         <label class="form-label fw-semibold">الوصف (بالعربية)</label>
                         <textarea name="description_ar" class="form-control rounded-3" rows="3" placeholder="وصف توضيحي للمستند المطلوب...">{{ old('description_ar') }}</textarea>
@@ -42,6 +50,14 @@
                     <div class="col-md-6">
                         <label class="form-label fw-semibold">الوصف (English)</label>
                         <textarea name="description_en" class="form-control rounded-3" rows="3" placeholder="Guidelines or requirements for this document...">{{ old('description_en') }}</textarea>
+                    </div>
+
+                    <div class="col-12">
+                        <label class="form-label fw-semibold">Description (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                        <textarea name="description_ur" dir="rtl" class="form-control rounded-3 @error('description_ur') is-invalid @enderror" rows="3" placeholder="مطلوبہ دستاویز کی وضاحت...">{{ old('description_ur') }}</textarea>
+                        @error('description_ur')
+                            <div class="invalid-feedback">{{ $message }}</div>
+                        @enderror
                     </div>
 
                     <div class="col-md-6">

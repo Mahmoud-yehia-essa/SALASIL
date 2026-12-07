@@ -47,8 +47,10 @@ class OnboardingController extends Controller
             $request->validate([
                 "title_en" => "required|string|max:255",
                 "title_ar" => "nullable|string|max:255",
+                "title_ur" => "nullable|string|max:255",
                 "description_en" => "nullable|string|max:1000",
                 "description_ar" => "nullable|string|max:1000",
+                "description_ur" => "nullable|string",
                 "app_type" => "required|in:customer,driver,both",
                 "sort_order" => "nullable|integer|min:1",
                 "status" => "required|in:active,inactive",
@@ -60,8 +62,10 @@ class OnboardingController extends Controller
             $onboarding = new OnboardingScreen();
             $onboarding->title_en = trim($request->title_en);
             $onboarding->title_ar = $request->title_ar ? trim($request->title_ar) : trim($request->title_en);
+            $onboarding->title_ur = $request->filled("title_ur") ? trim($request->title_ur) : null;
             $onboarding->description_en = $request->description_en ? trim($request->description_en) : null;
             $onboarding->description_ar = $request->description_ar ? trim($request->description_ar) : null;
+            $onboarding->description_ur = $request->filled("description_ur") ? trim($request->description_ur) : null;
             $onboarding->app_type = $request->app_type ?? "customer";
             $onboarding->sort_order = $request->sort_order ? (int)$request->sort_order : ((OnboardingScreen::max("sort_order") ?? 0) + 1);
             $onboarding->status = $request->status ?? "active";
@@ -166,8 +170,10 @@ class OnboardingController extends Controller
             $request->validate([
                 "title_en" => "required|string|max:255",
                 "title_ar" => "nullable|string|max:255",
+                "title_ur" => "nullable|string|max:255",
                 "description_en" => "nullable|string|max:1000",
                 "description_ar" => "nullable|string|max:1000",
+                "description_ur" => "nullable|string",
                 "app_type" => "required|in:customer,driver,both",
                 "sort_order" => "nullable|integer|min:1",
                 "status" => "required|in:active,inactive",
@@ -178,8 +184,10 @@ class OnboardingController extends Controller
 
             $onboarding->title_en = trim($request->title_en);
             $onboarding->title_ar = $request->title_ar ? trim($request->title_ar) : trim($request->title_en);
+            $onboarding->title_ur = $request->filled("title_ur") ? trim($request->title_ur) : null;
             $onboarding->description_en = $request->description_en ? trim($request->description_en) : null;
             $onboarding->description_ar = $request->description_ar ? trim($request->description_ar) : null;
+            $onboarding->description_ur = $request->filled("description_ur") ? trim($request->description_ur) : null;
             $onboarding->app_type = $request->app_type ?? "customer";
             $onboarding->sort_order = $request->sort_order ? (int)$request->sort_order : $onboarding->sort_order;
             $onboarding->status = $request->status ?? "active";

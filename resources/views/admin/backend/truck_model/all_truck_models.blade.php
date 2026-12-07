@@ -107,7 +107,12 @@
                                     <span class="fw-bold fs-6">{{ $item->name_en }}</span>
                                 </div>
                             </td>
-                            <td class="text-slate-300">{{ $item->name_ar ?? 'N/A' }}</td>
+                            <td class="text-slate-300">
+                                {{ $item->name_ar ?? 'N/A' }}
+                                @if(!empty($item->name_ur))
+                                    <div class="text-slate-400 small mt-1" style="direction: rtl;">{{ $item->name_ur }}</div>
+                                @endif
+                            </td>
                             <!-- Dynamic Status Dropdown with Instant AJAX Update -->
                             <td style="min-width: 155px;">
                                 <select class="form-select model-status-select status-badge-{{ $item->is_active ? 'active' : 'inactive' }}" 

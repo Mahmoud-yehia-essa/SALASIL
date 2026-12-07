@@ -227,14 +227,18 @@ class ScheduledTripInvitationController extends Controller
 
         $order = ScheduledTripOrder::findOrFail($request->scheduled_trip_order_id);
 
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
+
         $invitation->update([
             'driver_id'               => $request->driver_id,
-            'driver_truck_id'         => $request->driver_truck_id ?: null,
+            'driver_truck_id'         => $request->driver_truck_id ?: ($invitation->driver_truck_id ?: \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $request->driver_id)),
             'scheduled_trip_order_id' => $order->id,
             'scheduled_trip_id'       => $order->scheduled_trip_id,
             'offered_price'           => $request->offered_price,
             'channel'                 => $request->channel,
             'status'                  => $request->status,
+            'driver_stage'            => $request->status === 'accepted' ? ($invitation->driver_stage ?: 'confirmed') : $invitation->driver_stage,
+            'accepted_at'             => $request->status === 'accepted' ? ($invitation->accepted_at ?: now()) : $invitation->accepted_at,
             'rejection_reason'        => $request->status === 'rejected' ? $request->rejection_reason : $invitation->rejection_reason,
         ]);
 
@@ -242,11 +246,21 @@ class ScheduledTripInvitationController extends Controller
         if ($request->status === 'accepted') {
             if (!$order->driver_id) {
                 $order->driver_id = $request->driver_id;
-                $order->save();
             }
+            if (in_array(strtolower((string) $order->status), ['new', 'pending', ''])) {
+                $order->status = 'confirmed';
+            }
+            $order->save();
             if ($order->scheduledTrip && !$order->scheduledTrip->driver_id) {
                 $order->scheduledTrip->driver_id = $request->driver_id;
                 $order->scheduledTrip->save();
+            }
+            if (!$wasAlreadyAccepted) {
+                \App\Services\CustomerTripNotificationService::notifyScheduledTripAccepted(
+                    $order,
+                    $order->scheduledTrip,
+                    (int) $request->driver_id
+                );
             }
         }
 
@@ -473,7 +487,15 @@ class ScheduledTripInvitationController extends Controller
         ]);
 
         $invitation = ScheduledTripDriverInvitation::with(['scheduledTrip', 'scheduledTripOrder'])->findOrFail($request->invitation_id);
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
         $invitation->status = $request->status;
+        if ($request->status === 'accepted') {
+            $invitation->driver_stage = $invitation->driver_stage ?: 'confirmed';
+            $invitation->accepted_at = $invitation->accepted_at ?: now();
+            if (empty($invitation->driver_truck_id)) {
+                $invitation->driver_truck_id = \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $invitation->driver_id);
+            }
+        }
         if ($request->filled('rejection_reason')) {
             $invitation->rejection_reason = $request->rejection_reason;
         }
@@ -481,13 +503,25 @@ class ScheduledTripInvitationController extends Controller
 
         // If status changed to accepted, optionally assign driver to order and scheduled trip if unassigned
         if ($request->status === 'accepted') {
-            if ($invitation->scheduledTripOrder && !$invitation->scheduledTripOrder->driver_id) {
-                $invitation->scheduledTripOrder->driver_id = $invitation->driver_id;
+            if ($invitation->scheduledTripOrder) {
+                if (!$invitation->scheduledTripOrder->driver_id) {
+                    $invitation->scheduledTripOrder->driver_id = $invitation->driver_id;
+                }
+                if (in_array(strtolower((string) $invitation->scheduledTripOrder->status), ['new', 'pending', ''])) {
+                    $invitation->scheduledTripOrder->status = 'confirmed';
+                }
                 $invitation->scheduledTripOrder->save();
             }
             if ($invitation->scheduledTrip && !$invitation->scheduledTrip->driver_id) {
                 $invitation->scheduledTrip->driver_id = $invitation->driver_id;
                 $invitation->scheduledTrip->save();
+            }
+            if (!$wasAlreadyAccepted) {
+                \App\Services\CustomerTripNotificationService::notifyScheduledTripAccepted(
+                    $invitation->scheduledTripOrder,
+                    $invitation->scheduledTrip,
+                    (int) $invitation->driver_id
+                );
             }
         }
 
@@ -561,14 +595,26 @@ class ScheduledTripInvitationController extends Controller
             'rejection_reason' => 'required_if:action,reject|nullable|string|max:1000',
         ]);
 
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
+
         if ($request->action === 'accept') {
             $invitation->status = 'accepted';
             $invitation->rejection_reason = null;
+            $invitation->driver_stage = $invitation->driver_stage ?: 'confirmed';
+            $invitation->accepted_at = $invitation->accepted_at ?: now();
+            if (empty($invitation->driver_truck_id)) {
+                $invitation->driver_truck_id = \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $invitation->driver_id);
+            }
             $msg = 'Thank you! You have successfully accepted this scheduled trip invitation.';
 
             // Assign driver to scheduled trip order if unassigned
-            if ($invitation->scheduledTripOrder && !$invitation->scheduledTripOrder->driver_id) {
-                $invitation->scheduledTripOrder->driver_id = $invitation->driver_id;
+            if ($invitation->scheduledTripOrder) {
+                if (!$invitation->scheduledTripOrder->driver_id) {
+                    $invitation->scheduledTripOrder->driver_id = $invitation->driver_id;
+                }
+                if (in_array(strtolower((string) $invitation->scheduledTripOrder->status), ['new', 'pending', ''])) {
+                    $invitation->scheduledTripOrder->status = 'confirmed';
+                }
                 $invitation->scheduledTripOrder->save();
             }
 
@@ -584,6 +630,15 @@ class ScheduledTripInvitationController extends Controller
         }
 
         $invitation->save();
+
+        // Notify customer when driver accepts via WhatsApp/SMS magic link
+        if ($request->action === 'accept' && !$wasAlreadyAccepted) {
+            \App\Services\CustomerTripNotificationService::notifyScheduledTripAccepted(
+                $invitation->scheduledTripOrder,
+                $invitation->scheduledTrip,
+                (int) $invitation->driver_id
+            );
+        }
 
         // Send Laravel Database Notification to Admin Users
         try {

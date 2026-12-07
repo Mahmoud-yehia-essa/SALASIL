@@ -257,6 +257,65 @@ html.light-theme .modal-wal-log .modal-footer {
     background: #F8FAFC !important;
     border-top-color: #E2E8F0 !important;
 }
+.wal-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 1.25rem;
+}
+.wal-tab-btn {
+    padding: 0.6rem 1.15rem;
+    border-radius: 12px;
+    font-weight: 700;
+    font-size: 0.9rem;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(30, 41, 59, 0.75);
+    color: #CBD5E1;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+.wal-tab-btn.active {
+    background: linear-gradient(135deg, #06B6D4, #38BDF8);
+    color: #0F172A;
+    border-color: transparent;
+}
+html.light-theme .wal-tab-btn {
+    background: #FFFFFF !important;
+    color: #334155 !important;
+    border-color: #CBD5E1 !important;
+}
+html.light-theme .wal-tab-btn.active {
+    background: linear-gradient(135deg, #0284C7, #0EA5E9) !important;
+    color: #FFFFFF !important;
+    border-color: transparent !important;
+}
+.wdr-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+.wdr-status-badge.pending {
+    background: rgba(245, 158, 11, 0.15);
+    color: #F59E0B;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.wdr-status-badge.transferred {
+    background: rgba(16, 185, 129, 0.15);
+    color: #10B981;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.wdr-status-badge.rejected {
+    background: rgba(244, 63, 94, 0.15);
+    color: #F43F5E;
+    border: 1px solid rgba(244, 63, 94, 0.35);
+}
 </style>
 
 {{-- Page Header --}}
@@ -316,6 +375,157 @@ html.light-theme .modal-wal-log .modal-footer {
         </div>
     </div>
 </div>
+
+{{-- ─── Section Switcher Tabs ─── --}}
+@php
+    $activeWalletTab = request()->query('tab') === 'withdrawals' ? 'withdrawals' : 'wallets';
+@endphp
+<div class="wal-tabs" role="tablist">
+    <button type="button"
+            class="wal-tab-btn {{ $activeWalletTab === 'wallets' ? 'active' : '' }}"
+            id="tabBtnWallets"
+            onclick="switchWalletTab('wallets')">
+        <i class="bx bx-wallet fs-5"></i>
+        <span>All Wallets & Ledger</span>
+    </button>
+    <button type="button"
+            class="wal-tab-btn {{ $activeWalletTab === 'withdrawals' ? 'active' : '' }}"
+            id="tabBtnWithdrawals"
+            onclick="switchWalletTab('withdrawals')">
+        <i class="bx bx-money-withdraw fs-5"></i>
+        <span>Driver Withdrawal Requests (طلبات السحب)</span>
+        @if(($pendingWithdrawalsCount ?? 0) > 0)
+            <span class="badge rounded-pill bg-warning text-dark fw-bold">{{ $pendingWithdrawalsCount }}</span>
+        @endif
+    </button>
+</div>
+
+{{-- ─── TAB 2: DRIVER WITHDRAWAL REQUESTS ─── --}}
+<div id="panelWithdrawals" style="{{ $activeWalletTab === 'withdrawals' ? '' : 'display:none;' }}">
+    <div class="mb-2 d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <h5 class="fw-bold text-white mb-0">
+            <i class="bx bx-money-withdraw me-2 text-warning"></i>Driver Bank Withdrawal Requests (طلبات السحب البنكي للسائقين)
+        </h5>
+        <span class="text-muted small">
+            Pending: <strong class="text-warning">{{ $pendingWithdrawalsCount ?? 0 }}</strong> · Total: <strong>{{ count($withdrawalRequests ?? []) }}</strong>
+        </span>
+    </div>
+    <div class="wal-table-card mb-4">
+        <div class="table-responsive">
+            <table class="table wal-table">
+                <thead>
+                    <tr>
+                        <th>Ref #</th>
+                        <th>Driver</th>
+                        <th>Amount</th>
+                        <th>Bank & IBAN</th>
+                        <th>Account Holder</th>
+                        <th>Status</th>
+                        <th>Payment Proof (إثبات الدفع)</th>
+                        <th>Date</th>
+                        <th class="text-end">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @forelse(($withdrawalRequests ?? []) as $w)
+                    <tr>
+                        <td class="fw-bold text-info">{{ $w->ref_number }}</td>
+                        <td>
+                            <div class="fw-bold text-white">{{ $w->user ? trim($w->user->fname . ' ' . ($w->user->lname ?? '')) : 'Driver' }}</div>
+                            <div class="text-muted" style="font-size:0.75rem;">
+                                {{ $w->user ? ($w->user->phone ?: $w->user->email) : '—' }}
+                                @if($w->user && $w->user->client_code)
+                                    · <span class="text-info">{{ $w->user->client_code }}</span>
+                                @endif
+                            </div>
+                        </td>
+                        <td>
+                            <span class="text-warning fw-bold" style="font-size:0.95rem;">KWD {{ number_format($w->amount, 3) }}</span>
+                            <div class="text-muted" style="font-size:0.72rem;">Bal after: KWD {{ number_format($w->balance_after, 3) }}</div>
+                        </td>
+                        <td>
+                            <div class="fw-semibold text-white">{{ $w->bank_name }}</div>
+                            <div class="d-inline-flex align-items-center gap-1 mt-1">
+                                <code class="text-info" style="font-size:0.78rem;">{{ $w->iban }}</code>
+                                @if($w->iban !== '—')
+                                <button type="button"
+                                        class="btn btn-sm py-0 px-1 btn-outline-info"
+                                        title="Copy IBAN"
+                                        onclick="copyIbanText('{{ e($w->iban) }}')">
+                                    <i class="bx bx-copy"></i>
+                                </button>
+                                @endif
+                            </div>
+                        </td>
+                        <td><span class="text-slate-300">{{ $w->holder }}</span></td>
+                        <td>
+                            @if($w->status === 'pending' || $w->status === 'processing')
+                                <span class="wdr-status-badge pending"><i class="bx bx-time-five"></i> Pending Transfer</span>
+                            @elseif($w->status === 'transferred')
+                                <span class="wdr-status-badge transferred"><i class="bx bx-check-circle"></i> Transferred</span>
+                                @if(!empty($w->transfer_reference))
+                                    <div class="text-muted mt-1" style="font-size:0.72rem;">Ref: <code class="text-success">{{ $w->transfer_reference }}</code></div>
+                                @endif
+                            @else
+                                <span class="wdr-status-badge rejected"><i class="bx bx-x-circle"></i> Rejected & Refunded</span>
+                                @if(!empty($w->admin_note))
+                                    <div class="text-danger mt-1" style="font-size:0.72rem;">{{ $w->admin_note }}</div>
+                                @endif
+                            @endif
+                        </td>
+                        <td>
+                            @if(!empty($w->proof_url))
+                                <a href="{{ $w->proof_url }}"
+                                   target="_blank"
+                                   class="btn btn-sm btn-outline-success rounded-3 px-2 fw-semibold d-inline-flex align-items-center gap-1">
+                                    <i class="bx {{ $w->proof_is_pdf ? 'bxs-file-pdf' : 'bx-image' }}"></i>
+                                    <span>View Proof</span>
+                                </a>
+                            @else
+                                <span class="text-muted small">—</span>
+                            @endif
+                        </td>
+                        <td>
+                            <small class="text-muted d-block">{{ $w->created_at ? $w->created_at->format('Y-m-d H:i') : '—' }}</small>
+                            @if(!empty($w->processed_at))
+                                <small class="text-success d-block" style="font-size:0.72rem;">Done: {{ $w->processed_at->format('Y-m-d H:i') }}</small>
+                            @endif
+                        </td>
+                        <td class="text-end">
+                            @if($w->status === 'pending' || $w->status === 'processing')
+                                <div class="d-inline-flex gap-1">
+                                    <button type="button"
+                                            class="btn btn-sm btn-success rounded-3 px-2 fw-semibold"
+                                            onclick="openApproveWithdrawalModal({{ $w->id }}, '{{ e($w->ref_number) }}', '{{ number_format($w->amount, 3) }}', '{{ e($w->bank_name) }}', '{{ e($w->iban) }}')">
+                                        <i class="bx bx-upload me-1"></i>Pay & Upload Proof
+                                    </button>
+                                    <button type="button"
+                                            class="btn btn-sm btn-outline-danger rounded-3 px-2 fw-semibold"
+                                            onclick="openRejectWithdrawalModal({{ $w->id }}, '{{ e($w->ref_number) }}', '{{ number_format($w->amount, 3) }}')">
+                                        <i class="bx bx-undo me-1"></i>Reject & Refund
+                                    </button>
+                                </div>
+                            @else
+                                <small class="text-muted">—</small>
+                            @endif
+                        </td>
+                    </tr>
+                    @empty
+                    <tr>
+                        <td colspan="9" class="text-center py-5 text-muted">
+                            <i class="bx bx-money-withdraw fs-1 d-block mb-2 opacity-50"></i>
+                            No driver withdrawal requests yet.
+                        </td>
+                    </tr>
+                    @endforelse
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+{{-- ─── TAB 1: WALLETS & LEDGER WRAPPER ─── --}}
+<div id="panelWallets" style="{{ $activeWalletTab === 'wallets' ? '' : 'display:none;' }}">
 
 {{-- ─── Filter & Search Bar ─── --}}
 <div class="filter-card">
@@ -527,8 +737,129 @@ html.light-theme .modal-wal-log .modal-footer {
         </table>
     </div>
 </div>
+</div>{{-- End #panelWallets --}}
+
+{{-- Approve Withdrawal Modal (with Mandatory Payment Proof Upload) --}}
+<div class="modal fade modal-wal-log" id="approveWithdrawalModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="POST" id="approveWithdrawalForm" action="" enctype="multipart/form-data">
+            @csrf
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title fw-bold text-white mb-0">
+                        <i class="bx bx-check-circle text-success me-2"></i>Confirm Bank Transfer & Attach Proof (تأكيد التحويل وإرفاق الإثبات)
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-2">Confirm that you have transferred <strong class="text-success" id="approveWdrAmount"></strong> for request <strong class="text-info" id="approveWdrRef"></strong>:</p>
+                    <div class="p-2 rounded-3 mb-3" style="background:rgba(15,23,42,0.5);border:1px solid rgba(255,255,255,0.08);">
+                        <div class="small text-muted">Bank: <strong class="text-white" id="approveWdrBank"></strong></div>
+                        <div class="small text-muted">IBAN: <code class="text-info" id="approveWdrIban"></code></div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold text-warning">
+                            <i class="bx bx-paperclip me-1"></i>Payment Proof Document (Required / إرفاق مستند إثبات التحويل - إجباري) <span class="text-danger">*</span>
+                        </label>
+                        <input type="file"
+                               name="proof_file"
+                               id="approveWdrProofFile"
+                               class="form-control"
+                               accept=".jpg,.jpeg,.png,.webp,.pdf"
+                               required>
+                        <small class="text-muted d-block mt-1">Allowed: JPG, PNG, WEBP, or PDF (Max 10MB). This receipt will be visible to the driver.</small>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Bank Transfer Reference (optional / رقم مرجع التحويل اختياري)</label>
+                        <input type="text" name="transfer_ref" class="form-control" placeholder="e.g. TRX-987654321">
+                    </div>
+                    <div>
+                        <label class="form-label small fw-semibold">Transfer Note (optional / ملاحظة للسائق اختيارية)</label>
+                        <input type="text" name="admin_note" class="form-control" placeholder="e.g. Deposited via local bank transfer">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary rounded-3" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-success rounded-3 fw-bold">
+                        <i class="bx bx-check-shield me-1"></i>Confirm Transfer & Send Proof
+                    </button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+{{-- Reject & Refund Withdrawal Modal --}}
+<div class="modal fade modal-wal-log" id="rejectWithdrawalModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <form method="POST" id="rejectWithdrawalForm" action="">
+            @csrf
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title fw-bold text-white mb-0">
+                        <i class="bx bx-undo text-danger me-2"></i>Reject & Refund Withdrawal (رفض وإرجاع الرصيد)
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-3">Reject request <strong class="text-info" id="rejectWdrRef"></strong> and automatically refund <strong class="text-warning" id="rejectWdrAmount"></strong> back to the driver's wallet?</p>
+                    <label class="form-label small fw-semibold">Rejection Reason (optional / سبب الرفض)</label>
+                    <input type="text" name="reason" class="form-control" placeholder="e.g. Invalid IBAN number">
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary rounded-3" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-danger rounded-3 fw-bold">
+                        <i class="bx bx-undo me-1"></i>Reject & Refund Wallet
+                    </button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
 
 <script>
+    function switchWalletTab(tab) {
+        if (tab === 'withdrawals') {
+            $('#panelWithdrawals').show();
+            $('#panelWallets').hide();
+            $('#tabBtnWithdrawals').addClass('active');
+            $('#tabBtnWallets').removeClass('active');
+        } else {
+            $('#panelWallets').show();
+            $('#panelWithdrawals').hide();
+            $('#tabBtnWallets').addClass('active');
+            $('#tabBtnWithdrawals').removeClass('active');
+        }
+    }
+
+    function copyIbanText(iban) {
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(iban).then(function() {
+                if (typeof toastr !== 'undefined') {
+                    toastr.success('IBAN copied: ' + iban);
+                }
+            });
+        }
+    }
+
+    function openApproveWithdrawalModal(id, ref, amount, bank, iban) {
+        var actionUrl = '{{ route("approve.wallet.withdrawal", ":id") }}'.replace(':id', id);
+        $('#approveWithdrawalForm').attr('action', actionUrl);
+        $('#approveWdrRef').text(ref);
+        $('#approveWdrAmount').text('KWD ' + amount);
+        $('#approveWdrBank').text(bank);
+        $('#approveWdrIban').text(iban);
+        new bootstrap.Modal(document.getElementById('approveWithdrawalModal')).show();
+    }
+
+    function openRejectWithdrawalModal(id, ref, amount) {
+        var actionUrl = '{{ route("reject.wallet.withdrawal", ":id") }}'.replace(':id', id);
+        $('#rejectWithdrawalForm').attr('action', actionUrl);
+        $('#rejectWdrRef').text(ref);
+        $('#rejectWdrAmount').text('KWD ' + amount);
+        new bootstrap.Modal(document.getElementById('rejectWithdrawalModal')).show();
+    }
+
     // ── Open User Wallet Log Modal via AJAX ──
     function openWalletLog(userId) {
         var modal = new bootstrap.Modal(document.getElementById('walletLogModal'));

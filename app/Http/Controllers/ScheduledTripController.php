@@ -112,7 +112,7 @@ class ScheduledTripController extends Controller
             'route_id'           => 'required|exists:routes,id',
             'truck_type_id'      => 'required|exists:truck_types,id',
             'truck_sub_type_id'  => 'nullable|exists:truck_sub_types,id',
-            'number_of_trucks'   => 'required|integer|min:1',
+            'number_of_trucks'   => 'nullable|integer|min:0',
             'total_weight_ton'   => 'nullable|numeric|min:0',
             'driver_id'          => 'nullable|exists:users,id',
             'trip_date'          => 'nullable|date',
@@ -121,21 +121,23 @@ class ScheduledTripController extends Controller
             'driver_price'        => 'nullable|numeric|min:0',
             'driver_payment_type' => 'nullable|in:full_after,split_50_50',
             'fleet_override'      => 'nullable|boolean',
-            'total_capacity'      => 'nullable|integer|min:1',
+            'total_capacity'      => 'nullable|integer|min:0',
             'available_capacity'  => 'nullable|integer|min:0',
             'status'             => 'required|in:published,boarding,in_transit,completed,canceled',
             'shipment_type_id'   => 'nullable|exists:shipment_types,id',
             'shipment_nature_id' => 'nullable|exists:shipment_natures,id',
             'customs_clearance'  => 'nullable|boolean',
             'notes'              => 'nullable|string',
+            'notes_ar'           => 'nullable|string',
+            'notes_ur'           => 'nullable|string',
             'required_documents' => 'nullable|array',
         ], [
             'route_id.required'           => 'Please select a Route (يرجى اختيار مسار الرحلة).',
             'route_id.exists'             => 'Selected route is invalid (مسار الرحلة المختار غير موجود).',
             'truck_type_id.required'      => 'Please select a Truck Type (يرجى اختيار نوع الشاحنة).',
             'truck_type_id.exists'        => 'Selected truck type is invalid (نوع الشاحنة المختار غير صحيح).',
-            'number_of_trucks.required'   => 'Number of trucks is required (عدد الشاحنات مطلوب).',
-            'number_of_trucks.min'        => 'Number of trucks must be at least 1 (عدد الشاحنات لا يقل عن 1).',
+            'number_of_trucks.integer'    => 'Number of trucks must be a whole number (عدد الشاحنات يجب أن يكون رقماً صحيحاً).',
+            'number_of_trucks.min'        => 'Number of trucks cannot be negative (عدد الشاحنات لا يمكن أن يكون سالباً).',
             'price.required'              => 'Trip price is required (سعر الرحلة مطلوب).',
             'price.numeric'               => 'Price must be a valid number (سعر الرحلة يجب أن يكون رقماً).',
             'status.required'             => 'Status is required (حالة الرحلة مطلوبة).',
@@ -159,9 +161,24 @@ class ScheduledTripController extends Controller
             }
         }
 
-        $numTrucks = max(1, (int) ($request->number_of_trucks ?: 1));
-        $totalCapacity = $request->filled('total_capacity') ? (int) $request->total_capacity : $numTrucks;
-        $availableCapacity = $request->filled('available_capacity') ? min($totalCapacity, (int) $request->available_capacity) : $totalCapacity;
+        // 0 = Open / Unlimited (customer chooses the number of trucks at booking)
+        $numTrucks = $request->filled('number_of_trucks') ? max(0, (int) $request->number_of_trucks) : 0;
+        if ($numTrucks === 0) {
+            $totalCapacity = 0;
+            $availableCapacity = 0;
+        } else {
+            $totalCapacity = $request->filled('total_capacity') ? max(1, (int) $request->total_capacity) : $numTrucks;
+            $availableCapacity = $request->filled('available_capacity') ? min($totalCapacity, max(0, (int) $request->available_capacity)) : $totalCapacity;
+        }
+
+        $selectedRoute = Route::find($request->route_id);
+        $isLocalRoute = $selectedRoute && (
+            strtolower((string) $selectedRoute->quote_type) === 'local'
+            || ($selectedRoute->origin_country_id && $selectedRoute->destination_country_id && (int) $selectedRoute->origin_country_id === (int) $selectedRoute->destination_country_id)
+        );
+        $resolvedCustoms = $isLocalRoute
+            ? false
+            : ($request->has('customs_clearance') ? (bool) $request->customs_clearance : true);
 
         $trip = ScheduledTrip::create([
             'route_id'            => $request->route_id,
@@ -182,8 +199,10 @@ class ScheduledTripController extends Controller
             'total_capacity'      => $totalCapacity,
             'available_capacity'  => $availableCapacity,
             'status'              => $request->status,
-            'customs_clearance'   => $request->has('customs_clearance') ? (bool) $request->customs_clearance : true,
+            'customs_clearance'   => $resolvedCustoms,
             'notes'               => $request->notes ?: null,
+            'notes_ar'            => $request->notes_ar ?: null,
+            'notes_ur'            => $request->notes_ur ?: null,
             'required_documents'  => $docs,
         ]);
 
@@ -232,7 +251,7 @@ class ScheduledTripController extends Controller
             'route_id'           => 'required|exists:routes,id',
             'truck_type_id'      => 'required|exists:truck_types,id',
             'truck_sub_type_id'  => 'nullable|exists:truck_sub_types,id',
-            'number_of_trucks'   => 'required|integer|min:1',
+            'number_of_trucks'   => 'nullable|integer|min:0',
             'total_weight_ton'   => 'nullable|numeric|min:0',
             'driver_id'          => 'nullable|exists:users,id',
             'trip_date'          => 'nullable|date',
@@ -241,21 +260,23 @@ class ScheduledTripController extends Controller
             'driver_price'        => 'nullable|numeric|min:0',
             'driver_payment_type' => 'nullable|in:full_after,split_50_50',
             'fleet_override'      => 'nullable|boolean',
-            'total_capacity'      => 'nullable|integer|min:1',
+            'total_capacity'      => 'nullable|integer|min:0',
             'available_capacity'  => 'nullable|integer|min:0',
             'status'             => 'required|in:published,boarding,in_transit,completed,canceled',
             'shipment_type_id'   => 'nullable|exists:shipment_types,id',
             'shipment_nature_id' => 'nullable|exists:shipment_natures,id',
             'customs_clearance'  => 'nullable|boolean',
             'notes'              => 'nullable|string',
+            'notes_ar'           => 'nullable|string',
+            'notes_ur'           => 'nullable|string',
             'required_documents' => 'nullable|array',
         ], [
             'route_id.required'           => 'Please select a Route (يرجى اختيار مسار الرحلة).',
             'route_id.exists'             => 'Selected route is invalid (مسار الرحلة المختار غير موجود).',
             'truck_type_id.required'      => 'Please select a Truck Type (يرجى اختيار نوع الشاحنة).',
             'truck_type_id.exists'        => 'Selected truck type is invalid (نوع الشاحنة المختار غير صحيح).',
-            'number_of_trucks.required'   => 'Number of trucks is required (عدد الشاحنات مطلوب).',
-            'number_of_trucks.min'        => 'Number of trucks must be at least 1 (عدد الشاحنات لا يقل عن 1).',
+            'number_of_trucks.integer'    => 'Number of trucks must be a whole number (عدد الشاحنات يجب أن يكون رقماً صحيحاً).',
+            'number_of_trucks.min'        => 'Number of trucks cannot be negative (عدد الشاحنات لا يمكن أن يكون سالباً).',
             'price.required'              => 'Trip price is required (سعر الرحلة مطلوب).',
             'price.numeric'               => 'Price must be a valid number (سعر الرحلة يجب أن يكون رقماً).',
             'status.required'             => 'Status is required (حالة الرحلة مطلوبة).',
@@ -279,12 +300,27 @@ class ScheduledTripController extends Controller
             }
         }
 
-        $numTrucks = max(1, (int) ($request->number_of_trucks ?: 1));
-        $bookedSlots = (int) $trip->orders()->where('status', '!=', 'canceled')->sum('number_of_trucks');
-        $totalCapacity = $request->filled('total_capacity') ? (int) $request->total_capacity : $numTrucks;
-        $availableCapacity = $request->filled('available_capacity')
-            ? min($totalCapacity, max(0, (int) $request->available_capacity))
-            : max(0, $totalCapacity - $bookedSlots);
+        // 0 = Open / Unlimited (customer chooses the number of trucks at booking)
+        $numTrucks = $request->filled('number_of_trucks') ? max(0, (int) $request->number_of_trucks) : 0;
+        if ($numTrucks === 0) {
+            $totalCapacity = 0;
+            $availableCapacity = 0;
+        } else {
+            $bookedSlots = (int) $trip->orders()->where('status', '!=', 'canceled')->sum('number_of_trucks');
+            $totalCapacity = $request->filled('total_capacity') ? max(1, (int) $request->total_capacity) : $numTrucks;
+            $availableCapacity = $request->filled('available_capacity')
+                ? min($totalCapacity, max(0, (int) $request->available_capacity))
+                : max(0, $totalCapacity - $bookedSlots);
+        }
+
+        $selectedRoute = Route::find($request->route_id);
+        $isLocalRoute = $selectedRoute && (
+            strtolower((string) $selectedRoute->quote_type) === 'local'
+            || ($selectedRoute->origin_country_id && $selectedRoute->destination_country_id && (int) $selectedRoute->origin_country_id === (int) $selectedRoute->destination_country_id)
+        );
+        $resolvedCustoms = $isLocalRoute
+            ? false
+            : ($request->has('customs_clearance') ? (bool) $request->customs_clearance : true);
 
         $trip->update([
             'route_id'            => $request->route_id,
@@ -305,8 +341,10 @@ class ScheduledTripController extends Controller
             'total_capacity'      => $totalCapacity,
             'available_capacity'  => $availableCapacity,
             'status'              => $request->status,
-            'customs_clearance'   => $request->has('customs_clearance') ? (bool) $request->customs_clearance : true,
+            'customs_clearance'   => $resolvedCustoms,
             'notes'               => $request->notes ?: null,
+            'notes_ar'            => $request->notes_ar ?: null,
+            'notes_ur'            => $request->notes_ur ?: null,
             'required_documents'  => $docs,
         ]);
 
@@ -381,7 +419,8 @@ class ScheduledTripController extends Controller
 
                 'truck_type'        => $trip->truckType->name_en ?? '—',
                 'truck_sub_type'    => $trip->truckSubType->name_en ?? '—',
-                'number_of_trucks'  => $trip->number_of_trucks ?? 1,
+                'number_of_trucks'  => (int) ($trip->number_of_trucks ?? 0),
+                'is_unlimited_capacity' => ((int) ($trip->number_of_trucks ?? 0) <= 0 || (int) ($trip->total_capacity ?? 0) <= 0 || (int) ($trip->total_capacity ?? 0) >= 999),
                 'total_weight_ton'  => $trip->total_weight_ton ? number_format($trip->total_weight_ton, 2) . ' Tons' : '—',
 
                 'driver_name'       => $trip->driver ? ($trip->driver->fname . ' ' . ($trip->driver->lname ?? '')) : 'Unassigned',
@@ -397,6 +436,8 @@ class ScheduledTripController extends Controller
                 'available_capacity'  => $trip->available_capacity,
                 'customs_clearance' => (bool) $trip->customs_clearance,
                 'notes'             => $trip->notes,
+                'notes_ar'          => $trip->notes_ar,
+                'notes_ur'          => $trip->notes_ur,
                 'required_documents'=> $trip->required_documents ?: [],
                 'pricing_additions' => $trip->pricing_additions ?: [],
                 'status'            => $trip->status,

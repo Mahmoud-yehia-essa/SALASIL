@@ -321,7 +321,8 @@ class ScheduledTripOrderController extends Controller
         $order->order_number      = 'STO-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -4));
         $order->scheduled_trip_id = $trip->id;
         $order->customer_id       = $request->customer_id;
-        $order->driver_id         = $trip->driver_id ?: null; // inherit driver from scheduled trip
+        // New orders must start unassigned until a driver explicitly accepts the invitation.
+        $order->driver_id         = null;
 
         // Step 2 — Shipment Cargo Details
         $order->shipment_name        = $request->shipment_name ?: ('Cargo for Trip #' . $trip->id);
@@ -471,10 +472,10 @@ class ScheduledTripOrderController extends Controller
                 ]);
             }
 
-            // ── Auto Generate Invoice for Scheduled Trip Order ──
+            // ── Auto Generate Invoice for Scheduled Trip Order (no hardcoded tax) ──
             $baseAmount  = (float) $order->total_price;
-            $taxAmount   = round($baseAmount * 0.15, 2);
-            $finalAmount = $baseAmount + $taxAmount;
+            $taxAmount   = 0.00;
+            $finalAmount = $baseAmount;
 
             Invoice::create([
                 'shipment_id'              => null,

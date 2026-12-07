@@ -33,6 +33,7 @@ class CountryController extends Controller
         $request->validate([
             'name_ar' => 'required|string|max:100',
             'name_en' => 'required|string|max:100',
+            'name_ur' => 'nullable|string|max:255',
             'code' => 'nullable|string|max:10',
             'is_active' => 'nullable|boolean',
         ], [
@@ -43,6 +44,7 @@ class CountryController extends Controller
         $country = new Country();
         $country->name_ar = trim($request->name_ar);
         $country->name_en = trim($request->name_en);
+        $country->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $country->code = $request->code ? strtoupper(trim($request->code)) : null;
         $country->is_active = $request->has('is_active') ? (int)$request->is_active : 1;
         $country->save();
@@ -75,6 +77,7 @@ class CountryController extends Controller
         $request->validate([
             'name_ar' => 'required|string|max:100',
             'name_en' => 'required|string|max:100',
+            'name_ur' => 'nullable|string|max:255',
             'code' => 'nullable|string|max:10',
             'is_active' => 'nullable|boolean',
         ], [
@@ -84,6 +87,7 @@ class CountryController extends Controller
 
         $country->name_ar = trim($request->name_ar);
         $country->name_en = trim($request->name_en);
+        $country->name_ur = $request->filled('name_ur') ? trim($request->name_ur) : null;
         $country->code = $request->code ? strtoupper(trim($request->code)) : null;
         $country->is_active = $request->has('is_active') ? (int)$request->is_active : 1;
         $country->save();

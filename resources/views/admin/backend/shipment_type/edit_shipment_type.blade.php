@@ -76,6 +76,27 @@
                             @enderror
                         </div>
 
+                        <!-- Type Name Urdu (Optional) -->
+                        <div class="col-12 col-md-6">
+                            <label for="name_ur" class="form-label fw-semibold">Shipment Type Name (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                            <div class="position-relative">
+                                <input type="text" 
+                                       name="name_ur" 
+                                       id="name_ur" 
+                                       dir="rtl"
+                                       class="form-control @error('name_ur') is-invalid @enderror" 
+                                       style="direction: rtl;"
+                                       placeholder="مثال: بھاری کارگو / عام سامان"
+                                       value="{{ old('name_ur', $shipmentType->name_ur) }}">
+                                <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none;">
+                                    <i class="bx bx-font fs-5"></i>
+                                </span>
+                            </div>
+                            @error('name_ur')
+                                <div class="invalid-feedback d-block">{{ $message }}</div>
+                            @enderror
+                        </div>
+
                         <!-- Active Status Switch -->
                         <div class="col-12 col-md-6">
                             <label for="is_active" class="form-label fw-semibold">Status</label>

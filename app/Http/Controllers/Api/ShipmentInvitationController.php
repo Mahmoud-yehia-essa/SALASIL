@@ -205,6 +205,8 @@ class ShipmentInvitationController extends Controller
             ], 422);
         }
 
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
+
         $invitation->update([
             'driver_id'        => $request->driver_id,
             'driver_truck_id'  => $request->driver_truck_id ?: null,
@@ -214,6 +216,20 @@ class ShipmentInvitationController extends Controller
             'status'           => $request->status,
             'rejection_reason' => $request->status === 'rejected' ? $request->rejection_reason : $invitation->rejection_reason,
         ]);
+
+        if ($request->status === 'accepted' && !$wasAlreadyAccepted) {
+            $shipment = Shipment::find($request->shipment_id);
+            if ($shipment) {
+                if (!$shipment->driver_id) {
+                    $shipment->driver_id = $request->driver_id;
+                    $shipment->save();
+                }
+                \App\Services\CustomerTripNotificationService::notifyShipmentAccepted(
+                    $shipment,
+                    (int) $request->driver_id
+                );
+            }
+        }
 
         return response()->json([
             'status'  => true,
@@ -256,6 +272,8 @@ class ShipmentInvitationController extends Controller
             ], 422);
         }
 
+        $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
+
         if ($request->action === 'accept') {
             $invitation->status = 'accepted';
             $invitation->rejection_reason = null;
@@ -272,6 +290,15 @@ class ShipmentInvitationController extends Controller
         }
 
         $invitation->save();
+
+        // Notify customer when driver newly accepts
+        if ($request->action === 'accept' && !$wasAlreadyAccepted && $invitation->shipment) {
+            \App\Services\CustomerTripNotificationService::notifyShipmentAccepted(
+                $invitation->shipment,
+                (int) $invitation->driver_id,
+                $user && (int) $user->id === (int) $invitation->driver_id ? $user : null
+            );
+        }
 
         // Notify admins
         try {
