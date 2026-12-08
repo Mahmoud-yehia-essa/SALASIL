@@ -33,6 +33,7 @@ use App\Http\Controllers\SupportSettingController;
 use App\Http\Controllers\PaymentControlController;
 use App\Http\Controllers\AppUpdateController;
 use App\Http\Controllers\AppMaintenanceController;
+use App\Http\Controllers\AppDistributionController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -53,6 +54,12 @@ Route::post('/invite/{token}/respond', [ShipmentInvitationController::class, 'Re
 // Public Scheduled Trip Driver Invitation Magic Link Routes (accessible without login)
 Route::get('/trip-invite/{token}', [ScheduledTripInvitationController::class, 'ShowTripInvitationMagicLink'])->name('driver.trip.invitation.magic.link');
 Route::post('/trip-invite/{token}/respond', [ScheduledTripInvitationController::class, 'RespondTripInvitationMagicLink'])->name('driver.trip.invitation.respond');
+
+// Public Over-The-Air (OTA) App Distribution Install Routes (Diawi-style, accessible without login)
+Route::get('/app-install/{token}', [AppDistributionController::class, 'ShowPublicInstall'])->name('app.distribution.public');
+Route::post('/app-install/{token}/unlock', [AppDistributionController::class, 'UnlockPublicInstall'])->name('app.distribution.unlock');
+Route::get('/app-install/{token}/manifest.plist', [AppDistributionController::class, 'ServeManifestPlist'])->name('app.distribution.manifest');
+Route::get('/app-install/{token}/download', [AppDistributionController::class, 'DownloadApp'])->name('app.distribution.download');
 
 Route::get('/dashboard', function () {
     $clientsCount        = \App\Models\User::whereIn('role', ['individual_customer', 'company_customer'])->count();
@@ -368,6 +375,13 @@ Route::middleware('auth')->group(function () {
     Route::get('/admin/app-maintenance', [AppMaintenanceController::class, 'index'])->name('admin.app.maintenance');
     Route::post('/admin/app-maintenance/save', [AppMaintenanceController::class, 'save'])->name('admin.app.maintenance.save');
     Route::post('/admin/app-maintenance/toggle-ajax', [AppMaintenanceController::class, 'toggleAjax'])->name('admin.app.maintenance.toggle.ajax');
+
+    // App Distribution (OTA / Diawi-style APK & IPA Hosting)
+    Route::get('/admin/app-distribution/all', [AppDistributionController::class, 'AllApps'])->name('all.app.distributions');
+    Route::get('/admin/app-distribution/upload', [AppDistributionController::class, 'UploadApp'])->name('upload.app.distribution');
+    Route::post('/admin/app-distribution/upload-chunk', [AppDistributionController::class, 'UploadChunk'])->name('upload.app.distribution.chunk');
+    Route::post('/admin/app-distribution/toggle-status', [AppDistributionController::class, 'ToggleStatusAjax'])->name('toggle.app.distribution.status');
+    Route::get('/admin/app-distribution/delete/{id}', [AppDistributionController::class, 'DeleteApp'])->name('delete.app.distribution');
 
     // Company Required Documents Management Routes
     Route::get('/admin/company-documents/all', [CompanyDocumentController::class, 'AllCompanyDocuments'])->name('all.company.documents');

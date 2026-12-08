@@ -180,6 +180,17 @@
         <li class="menu-label">App Content & Settings</li>
 
         <li>
+            <a href="javascript:;" class="has-arrow" aria-expanded="false">
+                <div class="parent-icon"><i class='bx bx-mobile-alt text-success'></i></div>
+                <div class="menu-title">App Distribution (OTA)</div>
+            </a>
+            <ul>
+                <li><a href="{{ route('upload.app.distribution') }}"><i class='bx bx-radio-circle'></i>Upload App (APK / IPA)</a></li>
+                <li><a href="{{ route('all.app.distributions') }}"><i class='bx bx-radio-circle'></i>All Uploaded Apps</a></li>
+            </ul>
+        </li>
+
+        <li>
             <a href="{{ route('admin.app.updates') }}">
                 <div class="parent-icon"><i class='bx bx-cloud-download text-info'></i></div>
                 <div class="menu-title">App Updates</div>
