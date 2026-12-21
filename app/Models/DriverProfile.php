@@ -32,6 +32,9 @@ class DriverProfile extends Model
     ];
 
     protected $casts = [
+        'user_id' => 'integer',
+        'truck_type_id' => 'integer',
+        'is_main_truck' => 'boolean',
         'app_settings' => 'array',
     ];
 

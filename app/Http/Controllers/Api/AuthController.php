@@ -119,6 +119,9 @@ class AuthController extends Controller
                 $rules['rejection_reason']        = 'nullable|string';
             } elseif ($request->role === 'driver') {
                 $rules['phone']                    = 'required|string|max:255';
+                $rules['driver_account_type']      = 'nullable|in:individual,transport_company,company_driver';
+                $rules['transport_company_name']   = 'nullable|string|max:255';
+                $rules['commercial_register']      = 'nullable|string|max:100';
                 $rules['truck_type_id']             = 'nullable|exists:truck_types,id';
                 $rules['truck_sub_type_id']         = 'nullable|integer';
                 $rules['plate_number']             = 'nullable|string|max:50';
@@ -186,8 +189,8 @@ class AuthController extends Controller
                 } elseif ($photoFile->getSize() > 5 * 1024 * 1024) {
                     $fileErrors['photo'][] = 'The photo must not exceed 5MB.';
                 } else {
-                    $photoExt = strtolower($photoFile->getClientOriginalExtension());
-                    $allowedImageExts = ['jpg', 'jpeg', 'png', 'webp', 'svg', 'gif'];
+                    $photoExt = strtolower($photoFile->getClientOriginalExtension() ?: ($photoFile->guessExtension() ?: 'jpg'));
+                    $allowedImageExts = ['jpg', 'jpeg', 'png', 'webp', 'svg', 'gif', 'heic', 'heif'];
                     if (!in_array($photoExt, $allowedImageExts)) {
                         $fileErrors['photo'][] = 'Invalid photo format. Allowed formats: ' . implode(', ', $allowedImageExts);
                     }
@@ -201,8 +204,8 @@ class AuthController extends Controller
                 } elseif ($docFile->getSize() > 10 * 1024 * 1024) {
                     $fileErrors['commercial_register_doc'][] = 'The commercial register document must not exceed 10MB.';
                 } else {
-                    $docExt = strtolower($docFile->getClientOriginalExtension());
-                    $allowedDocExts = ['pdf', 'jpg', 'jpeg', 'png', 'webp'];
+                    $docExt = strtolower($docFile->getClientOriginalExtension() ?: ($docFile->guessExtension() ?: 'jpg'));
+                    $allowedDocExts = ['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'];
                     if (!in_array($docExt, $allowedDocExts)) {
                         $fileErrors['commercial_register_doc'][] = 'Invalid document format. Allowed formats: ' . implode(', ', $allowedDocExts);
                     }
@@ -297,8 +300,8 @@ class AuthController extends Controller
             $user->role            = $request->role;
             $user->status          = $request->status ?? 'pending';
             $user->country_code    = $request->country_code ?? '+966';
-            $user->country_id      = $request->filled('country_id') ? $request->country_id : null;
-            $user->city_id         = $request->filled('city_id') ? $request->city_id : null;
+            $user->country_id      = $request->filled('country_id') ? (int) $request->country_id : null;
+            $user->city_id         = $request->filled('city_id') ? (int) $request->city_id : null;
             $user->dateofbirth     = $request->filled('dateofbirth') ? $request->dateofbirth : null;
             $user->address         = $request->filled('address') ? trim($request->address) : null;
             $rawLocale = $request->input('locale') ?: $request->header('Accept-Language') ?: 'en';
@@ -312,6 +315,11 @@ class AuthController extends Controller
             // Handle user profile photo safely
             if ($request->hasFile('photo')) {
                 $user->photo = $this->saveUploadedFile($request->file('photo'), 'upload/user_images');
+            }
+
+            if ($request->role === 'driver' && $request->input('driver_account_type') === 'transport_company') {
+                \App\Services\TransportCompanyService::ensureSchema();
+                $user->client_code = \App\Services\TransportCompanyService::generateAccountCode('transport_company');
             }
 
             $user->save();
@@ -366,8 +374,23 @@ class AuthController extends Controller
                     }
                 }
 
+                \App\Services\TransportCompanyService::ensureSchema();
+                $requestedAccountType = strtolower(trim((string) $request->input('driver_account_type', 'individual')));
+                if (!in_array($requestedAccountType, ['individual', 'transport_company', 'company_driver'], true)) {
+                    $requestedAccountType = 'individual';
+                }
+
                 $driver = new DriverProfile();
                 $driver->user_id               = $user->id;
+                if (Schema::hasColumn('driver_profiles', 'account_type')) {
+                    $driver->account_type = $requestedAccountType;
+                }
+                if (Schema::hasColumn('driver_profiles', 'transport_company_name') && $request->filled('transport_company_name')) {
+                    $driver->transport_company_name = trim((string) $request->input('transport_company_name'));
+                }
+                if (Schema::hasColumn('driver_profiles', 'commercial_register') && $request->filled('commercial_register')) {
+                    $driver->commercial_register = trim((string) $request->input('commercial_register'));
+                }
                 $driver->truck_type_id         = $request->filled('truck_type_id') ? $request->truck_type_id : null;
                 $driver->license_number        = $request->filled('license_number') ? trim($request->license_number) : null;
                 $driver->plate_number          = $resolvedPlateNumber;
@@ -436,6 +459,18 @@ class AuthController extends Controller
 
             DB::commit();
 
+            // 5. Generate Sanctum Bearer Token immediately after commit
+            $token = $user->createToken('auth_token')->plainTextToken;
+
+            // 6. Refresh & reload relations so attribute types match DB-hydrated login responses
+            try {
+                $user->refresh();
+            } catch (\Throwable $ignoreRefresh) {}
+            $user->load(['country', 'city', 'companyProfile', 'driverProfile.truckType']);
+
+            $userData = $this->formatUserData($user);
+
+            // 7. Non-blocking notifications & deferred external Brevo email (never delays or fails 201 response)
             try {
                 $user->notify(new \App\Notifications\CustomerActivityNotification([
                     'title'        => 'Welcome to Salasil Logistics',
@@ -450,22 +485,17 @@ class AuthController extends Controller
                 \App\Services\AdminNotificationService::newMemberRegistered($user);
             } catch (\Throwable $ignoreAdminNotif) {}
 
-            try {
-                $brevo = app(\App\Services\BrevoMailerService::class);
-                if ($user->status === 'active') {
-                    $brevo->sendAccountApprovedEmail($user, $user->locale);
-                } else {
-                    $brevo->sendRegistrationPendingEmail($user, $user->locale);
-                }
-            } catch (\Throwable $ignoreBrevo) {}
-
-            // 5. Generate Sanctum Bearer Token
-            $token = $user->createToken('auth_token')->plainTextToken;
-
-            // 6. Reload relations for response
-            $user->load(['country', 'city', 'companyProfile', 'driverProfile.truckType']);
-
-            $userData = $this->formatUserData($user);
+            $registeredUser = clone $user;
+            app()->terminating(function () use ($registeredUser) {
+                try {
+                    $brevo = app(\App\Services\BrevoMailerService::class);
+                    if ($registeredUser->status === 'active') {
+                        $brevo->sendAccountApprovedEmail($registeredUser, $registeredUser->locale);
+                    } else {
+                        $brevo->sendRegistrationPendingEmail($registeredUser, $registeredUser->locale);
+                    }
+                } catch (\Throwable $ignoreBrevo) {}
+            });
 
             return response()->json([
                 'status'  => true,
@@ -517,12 +547,14 @@ class AuthController extends Controller
             ], 422);
         }
 
-        // 2. Identify login credential (Email, Phone, or Client Code)
+        // 2. Identify login credential (Email, Phone, or Client / Company Driver Code)
         $credential = trim($request->email ?? $request->phone ?? $request->login);
+        $normalizedCode = strtoupper(ltrim(preg_replace('/\s+/', '', $credential), '#'));
 
         $userQuery = User::where('email', strtolower($credential))
             ->orWhere('phone', $credential)
-            ->orWhere('client_code', $credential);
+            ->orWhere('client_code', $credential)
+            ->orWhereRaw('UPPER(client_code) = ?', [$normalizedCode]);
 
         if ($request->filled('country_code') && $request->filled('phone')) {
             $code = trim($request->country_code);
@@ -924,16 +956,32 @@ class AuthController extends Controller
     private function formatUserData(User $user): array
     {
         $userData = $user->toArray();
+        $userData['id'] = $user->id !== null ? (int) $user->id : null;
+        $userData['country_id'] = $user->country_id !== null && $user->country_id !== '' ? (int) $user->country_id : null;
+        $userData['city_id'] = $user->city_id !== null && $user->city_id !== '' ? (int) $user->city_id : null;
         $userData['is_verified'] = (bool) ($user->is_verified ?? false);
         $userData['credit'] = (float) ($user->credit ?? 0.000);
         $userData['formatted_credit'] = number_format((float) ($user->credit ?? 0), 3) . ' KWD';
         $userData['photo_url'] = $user->photo ? asset('upload/user_images/' . $user->photo) : null;
 
-        if ($user->companyProfile && $user->companyProfile->commercial_register_doc) {
-            $userData['company_profile']['commercial_register_doc_url'] = asset('upload/company_docs/' . $user->companyProfile->commercial_register_doc);
+        if ($user->companyProfile) {
+            if (isset($userData['company_profile']) && is_array($userData['company_profile'])) {
+                $userData['company_profile']['id'] = $user->companyProfile->id !== null ? (int) $user->companyProfile->id : null;
+                $userData['company_profile']['user_id'] = $user->companyProfile->user_id !== null ? (int) $user->companyProfile->user_id : null;
+            }
+            if ($user->companyProfile->commercial_register_doc) {
+                $userData['company_profile']['commercial_register_doc_url'] = asset('upload/company_docs/' . $user->companyProfile->commercial_register_doc);
+            }
         }
 
         if ($user->driverProfile) {
+            if (isset($userData['driver_profile']) && is_array($userData['driver_profile'])) {
+                $userData['driver_profile']['id'] = $user->driverProfile->id !== null ? (int) $user->driverProfile->id : null;
+                $userData['driver_profile']['user_id'] = $user->driverProfile->user_id !== null ? (int) $user->driverProfile->user_id : null;
+                $userData['driver_profile']['truck_type_id'] = $user->driverProfile->truck_type_id !== null && $user->driverProfile->truck_type_id !== ''
+                    ? (int) $user->driverProfile->truck_type_id
+                    : null;
+            }
             if ($user->driverProfile->license_photo) {
                 $userData['driver_profile']['license_photo_url'] = asset('upload/driver_docs/' . $user->driverProfile->license_photo);
             }
@@ -946,6 +994,13 @@ class AuthController extends Controller
             if ($user->driverProfile->passport_photo) {
                 $userData['driver_profile']['passport_photo_url'] = asset('upload/driver_docs/' . $user->driverProfile->passport_photo);
             }
+        }
+
+        if ($user->role === 'driver') {
+            $userData = array_merge(
+                $userData,
+                \App\Services\TransportCompanyService::resolveDriverAccountMeta($user)
+            );
         }
 
         return $userData;

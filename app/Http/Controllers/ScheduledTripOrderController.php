@@ -519,6 +519,8 @@ class ScheduledTripOrderController extends Controller
             'scheduledTrip.driver',
             'customer.companyProfile',
             'driver',
+            'driverInvitations.driver.driverProfile',
+            'driverInvitations.driverTruck',
             'truckType',
             'truckSubType',
             'shipmentType',
@@ -535,15 +537,36 @@ class ScheduledTripOrderController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Order not found'], 404);
         }
 
-        // Attach safe view_url and download_url to each document item
-        if (is_array($order->documents)) {
-            $docs = $order->documents;
-            foreach ($docs as $idx => &$d) {
-                $d['view_url']     = route('view.scheduled.trip.order.document', ['id' => $order->id, 'index' => $idx]);
-                $d['download_url'] = route('download.scheduled.trip.order.document', ['id' => $order->id, 'index' => $idx]);
-            }
-            $order->documents = $docs;
+        // Attach normalized metadata, read-receipts, and safe view/download URLs to each document item
+        $normalizedDocs = \App\Services\DriverSharedDocumentService::normalizeOrderDocumentsList($order);
+        foreach ($normalizedDocs as $idx => &$d) {
+            $d['view_url']     = route('view.scheduled.trip.order.document', ['id' => $order->id, 'index' => $idx]);
+            $d['download_url'] = route('download.scheduled.trip.order.document', ['id' => $order->id, 'index' => $idx]);
         }
+        $order->documents = $normalizedDocs;
+
+        // Attach accepted/assigned drivers list for targeted document sending
+        $assignedDriversList = [];
+        if ($order->relationLoaded('driverInvitations')) {
+            foreach ($order->driverInvitations->whereIn('status', ['accepted', 'completed']) as $inv) {
+                if ($inv->driver) {
+                    $plate = optional($inv->driverTruck)->plate_number ?: optional($inv->driver->driverProfile)->plate_number;
+                    $assignedDriversList[] = [
+                        'driver_id'   => $inv->driver->id,
+                        'driver_name' => trim(($inv->driver->fname ?? '') . ' ' . ($inv->driver->lname ?? '')) ?: ('Driver #' . $inv->driver->id),
+                        'truck_plate' => $plate,
+                    ];
+                }
+            }
+        }
+        if (empty($assignedDriversList) && $order->driver && !in_array(strtolower((string) $order->status), ['new', 'pending', 'canceled', 'cancelled'], true)) {
+            $assignedDriversList[] = [
+                'driver_id'   => $order->driver->id,
+                'driver_name' => trim(($order->driver->fname ?? '') . ' ' . ($order->driver->lname ?? '')) ?: ('Driver #' . $order->driver->id),
+                'truck_plate' => optional($order->driver->driverProfile)->plate_number,
+            ];
+        }
+        $order->setAttribute('assigned_drivers_list', $assignedDriversList);
 
         return response()->json(['status' => 'success', 'order' => $order]);
     }
@@ -1035,5 +1058,64 @@ HTML;
         ];
 
         return redirect()->back()->with($notification);
+    }
+
+    /**
+     * Allow Admin to send any PDF/Image document directly to an order's driver(s) from All Orders screen.
+     */
+    public function SendDocumentToDriverAjax(Request $request)
+    {
+        $request->validate([
+            'order_id'         => 'required|exists:scheduled_trip_orders,id',
+            'title'            => 'required|string|max:255',
+            'note'             => 'nullable|string|max:1000',
+            'target_driver_id' => 'nullable|integer|exists:users,id',
+            'file'             => 'required|file|max:20480',
+        ]);
+
+        $order = ScheduledTripOrder::with([
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCity',
+            'pickupCity',
+            'dropoffCity',
+            'customer',
+        ])->findOrFail($request->order_id);
+
+        $adminUser = $request->user();
+        $adminName = $adminUser
+            ? (trim(($adminUser->fname ?? '') . ' ' . ($adminUser->lname ?? '')) ?: 'Salasil Administration')
+            : 'Salasil Administration';
+
+        $result = \App\Services\DriverSharedDocumentService::appendDocumentToOrder(
+            $order,
+            $request->file('file'),
+            [
+                'title'            => trim($request->title),
+                'note'             => $request->filled('note') ? trim($request->note) : null,
+                'sender_role'      => 'admin',
+                'sender_id'        => $adminUser ? $adminUser->id : null,
+                'sender_name'      => $adminName,
+                'target_driver_id' => $request->filled('target_driver_id') ? (int) $request->target_driver_id : null,
+                'is_required'      => false,
+            ]
+        );
+
+        $msg = 'Document sent to Order #' . $order->order_number
+            . ($result['notified_drivers_count'] > 0
+                ? ' and notified ' . $result['notified_drivers_count'] . ' driver(s) immediately.'
+                : ' (saved and will alert driver upon acceptance).');
+
+        if ($request->wantsJson() || $request->ajax()) {
+            return response()->json([
+                'status'   => 'success',
+                'message'  => $msg,
+                'document' => $result['document'],
+            ]);
+        }
+
+        return redirect()->back()->with([
+            'message'    => $msg,
+            'alert-type' => 'success',
+        ]);
     }
 }

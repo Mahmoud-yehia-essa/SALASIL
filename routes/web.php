@@ -34,6 +34,7 @@ use App\Http\Controllers\PaymentControlController;
 use App\Http\Controllers\AppUpdateController;
 use App\Http\Controllers\AppMaintenanceController;
 use App\Http\Controllers\AppDistributionController;
+use App\Http\Controllers\AdminDriverDocumentController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -280,8 +281,14 @@ Route::middleware('auth')->group(function () {
     Route::get('/admin/scheduled-trip-orders/pod/{id}', [ScheduledTripOrderController::class, 'GetOrderPodAjax'])->name('get.scheduled.trip.order.pod.ajax');
     Route::get('/admin/scheduled-trip-orders/document/view/{id}/{index}', [ScheduledTripOrderController::class, 'ViewOrderDocument'])->name('view.scheduled.trip.order.document');
     Route::get('/admin/scheduled-trip-orders/document/download/{id}/{index}', [ScheduledTripOrderController::class, 'DownloadOrderDocument'])->name('download.scheduled.trip.order.document');
+    Route::post('/admin/scheduled-trip-orders/send-document', [ScheduledTripOrderController::class, 'SendDocumentToDriverAjax'])->name('admin.scheduled.trip.order.send.document');
     Route::match(['get', 'post'], '/admin/scheduled-trip-orders/change-status-ajax', [ScheduledTripOrderController::class, 'ChangeStatusAjax'])->name('scheduled.trip.order.status.ajax');
     Route::get('/admin/scheduled-trip-orders/delete/{id}', [ScheduledTripOrderController::class, 'DeleteOrder'])->name('delete.scheduled.trip.order');
+
+    // Direct Admin-to-Driver Document Dispatch & Read-Receipts
+    Route::get('/admin/driver-shared-documents', [AdminDriverDocumentController::class, 'index'])->name('admin.driver.shared.documents');
+    Route::post('/admin/driver-shared-documents/store', [AdminDriverDocumentController::class, 'store'])->name('admin.driver.shared.documents.store');
+    Route::get('/admin/driver-shared-documents/delete/{id}', [AdminDriverDocumentController::class, 'destroy'])->name('admin.driver.shared.documents.delete');
 
     // Financial & Billing System — Invoices Routes
     Route::get('/admin/invoices/all', [InvoiceController::class, 'AllInvoices'])->name('all.invoices');

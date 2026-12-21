@@ -76,9 +76,36 @@
                 <i class="bx bx-user me-1"></i> Individual Client
             </span>
         @elseif($user->role == 'driver')
-            <span class="badge px-3 py-1 rounded-pill fw-semibold" style="background-color: rgba(245, 158, 11, 0.18); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.4);">
-                <i class="bx bx-car me-1"></i> Driver
-            </span>
+            @php
+                $drvMeta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($user);
+            @endphp
+            @if(!empty($drvMeta['is_transport_company']))
+                <div class="d-flex flex-column gap-1">
+                    <span class="badge px-3 py-1 rounded-pill fw-semibold" style="background-color: rgba(139, 92, 246, 0.2); color: #A78BFA; border: 1px solid rgba(139, 92, 246, 0.45); width: max-content;">
+                        <i class="bx bxs-truck me-1"></i> Transport Company
+                    </span>
+                    @if(!empty($drvMeta['transport_company_name']))
+                        <span class="text-info" style="font-size: 0.74rem;">
+                            {{ $drvMeta['transport_company_name'] }} · {{ $drvMeta['fleet_drivers_count'] ?? 0 }} Drivers
+                        </span>
+                    @endif
+                </div>
+            @elseif(!empty($drvMeta['is_company_driver']))
+                <div class="d-flex flex-column gap-1">
+                    <span class="badge px-3 py-1 rounded-pill fw-semibold" style="background-color: rgba(99, 102, 241, 0.2); color: #818CF8; border: 1px solid rgba(99, 102, 241, 0.45); width: max-content;">
+                        <i class="bx bx-id-card me-1"></i> Company Driver
+                    </span>
+                    @if(!empty($drvMeta['parent_company_name']))
+                        <span class="text-slate-300" style="font-size: 0.74rem;">
+                            <i class="bx bx-buildings me-1 text-info"></i>{{ $drvMeta['parent_company_name'] }}
+                        </span>
+                    @endif
+                </div>
+            @else
+                <span class="badge px-3 py-1 rounded-pill fw-semibold" style="background-color: rgba(245, 158, 11, 0.18); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.4);">
+                    <i class="bx bx-car me-1"></i> Driver
+                </span>
+            @endif
         @elseif($user->role == 'admin')
             <span class="badge px-3 py-1 rounded-pill fw-semibold" style="background-color: rgba(244, 63, 94, 0.18); color: #F43F5E; border: 1px solid rgba(244, 63, 94, 0.4);">
                 <i class="bx bx-shield me-1"></i> System Admin

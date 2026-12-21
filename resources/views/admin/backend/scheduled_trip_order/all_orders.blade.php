@@ -567,6 +567,9 @@ html.light-theme #podDetailsModal .btn-close-white {
                             <a href="{{ route('add.scheduled.trip.invitation', ['order_id' => $o->id]) }}" class="btn-action" title="Invite Driver for Order" style="color: var(--sto-cyan);">
                                 <i class="bx bx-paper-plane fs-5"></i>
                             </a>
+                            <button type="button" class="btn-action" style="color: #A78BFA;" onclick="openSendDriverDocModal({{ $o->id }}, '{{ $o->order_number }}')" title="Send Document / Image to Driver">
+                                <i class="bx bx-folder-plus fs-5"></i>
+                            </button>
                             <button type="button" class="btn-action" onclick="openOrderDetails({{ $o->id }})" title="View Full Specs">
                                 <i class="bx bx-show fs-5"></i>
                             </button>
@@ -831,7 +834,12 @@ html.light-theme #podDetailsModal .btn-close-white {
             try { docs = JSON.parse(o.documents); } catch(e) { docs = []; }
         }
 
-        html += '<div class="detail-sec-title"><i class="bx bx-file me-1"></i>Attached Documents (' + docs.length + ')</div>';
+        html += '<div class="d-flex justify-content-between align-items-center mt-3 mb-2">';
+        html += '  <div class="detail-sec-title my-0"><i class="bx bx-file me-1"></i>Attached &amp; Shared Documents (' + docs.length + ')</div>';
+        html += '  <button type="button" class="btn btn-sm btn-info rounded-pill px-3 py-1 text-dark fw-bold" onclick="openSendDriverDocModal(' + o.id + ', \'' + (o.order_number || o.id) + '\', true)">';
+        html += '    <i class="bx bx-paper-plane me-1"></i>Send Document to Driver';
+        html += '  </button>';
+        html += '</div>';
         if (docs.length > 0) {
             html += '<div class="row g-2 mb-3">';
             docs.forEach(function(doc, idx) {
@@ -852,6 +860,14 @@ html.light-theme #podDetailsModal .btn-close-white {
                 var directUrl = doc.file_url || viewUrl;
                 var docTitle = doc.title || doc.file_name || ('Document ' + (idx + 1));
                 var safeTitle = docTitle.replace(/'/g, "\\'");
+                var isAdminSender = (doc.sender_role === 'admin');
+                var senderBadge = isAdminSender
+                    ? '<span class="badge rounded-pill ms-1" style="font-size:0.63rem;background:rgba(139,92,246,0.2);color:#C4B5FD;border:1px solid rgba(139,92,246,0.35);">Admin</span>'
+                    : '<span class="badge rounded-pill ms-1" style="font-size:0.63rem;background:rgba(56,189,248,0.16);color:#38BDF8;border:1px solid rgba(56,189,248,0.3);">Customer</span>';
+                var isSeenByDrv = Boolean(doc.is_seen_by_driver || (Array.isArray(doc.seen_by_drivers) && doc.seen_by_drivers.length > 0));
+                var seenBadge = isSeenByDrv
+                    ? '<span class="badge bg-success bg-opacity-25 text-success border border-success border-opacity-25" style="font-size:0.63rem;" title="Opened by driver"><i class="bx bx-check-double"></i> Seen ✓</span>'
+                    : '<span class="badge bg-warning bg-opacity-25 text-warning border border-warning border-opacity-25" style="font-size:0.63rem;"><i class="bx bx-time-five"></i> Unread</span>';
 
                 html += '<div class="col-12 col-md-6">';
                 html += '  <div class="doc-card-item p-3 d-flex align-items-center justify-content-between" style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:12px;transition:all 0.2s;">';
@@ -868,8 +884,12 @@ html.light-theme #podDetailsModal .btn-close-white {
                 }
 
                 html += '      <div class="overflow-hidden">';
-                html += '        <div class="doc-card-title fw-semibold text-truncate" style="font-size:0.86rem;color:#F8FAFC;" title="' + docTitle + '">' + docTitle + '</div>';
-                html += '        <div class="text-muted text-truncate" style="font-size:0.74rem;">' + (doc.file_name || '') + (sizeStr ? ' • ' + sizeStr : '') + '</div>';
+                html += '        <div class="doc-card-title fw-semibold text-truncate" style="font-size:0.86rem;color:#F8FAFC;" title="' + docTitle + '">' + docTitle + senderBadge + '</div>';
+                if (doc.note) {
+                    var safeDocNote = $('<div>').text(String(doc.note)).html();
+                    html += '        <div class="text-info text-truncate" style="font-size:0.73rem;">' + safeDocNote + '</div>';
+                }
+                html += '        <div class="text-muted text-truncate d-flex align-items-center gap-1 mt-1" style="font-size:0.72rem;">' + seenBadge + '<span>' + (sizeStr ? '• ' + sizeStr : '') + '</span></div>';
                 html += '      </div>';
                 html += '    </div>';
                 
@@ -1177,6 +1197,129 @@ html.light-theme #podDetailsModal .btn-close-white {
         var previewModal = new bootstrap.Modal(document.getElementById('docImagePreviewModal'));
         previewModal.show();
     }
+
+    var _reopenDetailsOrderId = null;
+
+    function openSendDriverDocModal(orderId, orderNumber, fromDetailsModal) {
+        _reopenDetailsOrderId = fromDetailsModal ? orderId : null;
+        $('#sendDocOrderId').val(orderId);
+        $('#sendDocOrderLabel').text('#' + (orderNumber || orderId));
+        $('#sendDriverDocForm')[0].reset();
+        $('#sendDocOrderId').val(orderId);
+
+        var $driverSel = $('#sendDocTargetDriver');
+        $driverSel.html('<option value="">All Assigned Trip Drivers (Default)</option>');
+
+        $.ajax({
+            url: '{{ route("get.scheduled.trip.order.details.ajax", ":id") }}'.replace(':id', orderId),
+            type: 'GET',
+            success: function(res) {
+                if (res.status === 'success' && res.order && Array.isArray(res.order.assigned_drivers_list)) {
+                    res.order.assigned_drivers_list.forEach(function(d) {
+                        var lbl = d.driver_name + (d.truck_plate ? ' [' + d.truck_plate + ']' : '');
+                        $driverSel.append('<option value="' + d.driver_id + '">' + $('<div>').text(lbl).html() + '</option>');
+                    });
+                }
+            }
+        });
+
+        var sendModal = new bootstrap.Modal(document.getElementById('sendDriverDocModal'));
+        sendModal.show();
+    }
+
+    $(document).on('submit', '#sendDriverDocForm', function(e) {
+        e.preventDefault();
+        var formData = new FormData(this);
+        var $btn = $('#sendDriverDocSubmitBtn');
+        var origHtml = $btn.html();
+        $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-1"></span>Sending...');
+
+        $.ajax({
+            url: '{{ route("admin.scheduled.trip.order.send.document") }}',
+            type: 'POST',
+            data: formData,
+            processData: false,
+            contentType: false,
+            success: function(res) {
+                $btn.prop('disabled', false).html(origHtml);
+                var inst = bootstrap.Modal.getInstance(document.getElementById('sendDriverDocModal'));
+                if (inst) inst.hide();
+                if (typeof toastr !== 'undefined') {
+                    toastr.success(res.message || 'Document sent to driver successfully!');
+                } else {
+                    alert(res.message || 'Document sent to driver successfully!');
+                }
+                var refreshId = $('#sendDocOrderId').val();
+                if (_reopenDetailsOrderId && refreshId) {
+                    openOrderDetails(refreshId);
+                }
+            },
+            error: function(xhr) {
+                $btn.prop('disabled', false).html(origHtml);
+                var errMsg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Failed to upload document.';
+                if (typeof toastr !== 'undefined') {
+                    toastr.error(errMsg);
+                } else {
+                    alert(errMsg);
+                }
+            }
+        });
+    });
 </script>
+
+{{-- Send Document to Order Driver Modal --}}
+<div class="modal fade" id="sendDriverDocModal" tabindex="-1" aria-hidden="true" style="z-index: 1070;">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content" style="background:#0F172A;border:1px solid rgba(56,189,248,0.3);border-radius:18px;color:#F8FAFC;">
+            <form id="sendDriverDocForm" enctype="multipart/form-data">
+                @csrf
+                <input type="hidden" name="order_id" id="sendDocOrderId" value="">
+                <div class="modal-header border-bottom border-secondary border-opacity-25">
+                    <div>
+                        <h5 class="modal-title fw-bold text-white mb-0">
+                            <i class="bx bx-folder-plus text-info me-1"></i>Send Document to Driver · <span id="sendDocOrderLabel" class="text-info"></span>
+                        </h5>
+                        <small class="text-muted">Instantly notifies the driver with an alert banner in the Driver App.</small>
+                    </div>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Quick Titles</label>
+                        <div class="d-flex flex-wrap gap-1 mb-2">
+                            @foreach(['Customs Clearance Permit', 'Gate Entry Permit', 'Border Transit Permit', 'Commercial Invoice', 'Cargo Manifest', 'Updated Delivery Instructions'] as $preset)
+                                <button type="button" class="btn btn-xs rounded-pill px-2 py-1" style="font-size:0.73rem;background:rgba(56,189,248,0.12);color:#38BDF8;border:1px solid rgba(56,189,248,0.3);" onclick="document.getElementById('sendDocTitleInput').value='{{ $preset }}'">
+                                    + {{ $preset }}
+                                </button>
+                            @endforeach
+                        </div>
+                        <label class="form-label small fw-semibold">Document Title <span class="text-danger">*</span></label>
+                        <input type="text" name="title" id="sendDocTitleInput" class="form-control form-control-sm" placeholder="e.g. Gate Entry Permit" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">Target Driver</label>
+                        <select name="target_driver_id" id="sendDocTargetDriver" class="form-select form-select-sm">
+                            <option value="">All Assigned Trip Drivers (Default)</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold">File (PDF or Image) <span class="text-danger">*</span></label>
+                        <input type="file" name="file" class="form-control form-control-sm" accept=".pdf,.jpg,.jpeg,.png,.webp" required>
+                    </div>
+                    <div class="mb-1">
+                        <label class="form-label small fw-semibold">Note for Driver (Optional)</label>
+                        <textarea name="note" rows="2" class="form-control form-control-sm" placeholder="Optional instruction (translated automatically to Driver's language)"></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer border-top border-secondary border-opacity-25">
+                    <button type="button" class="btn btn-sm btn-outline-secondary rounded-3 px-3" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" id="sendDriverDocSubmitBtn" class="btn btn-sm btn-info rounded-3 px-4 fw-bold text-dark">
+                        <i class="bx bx-send me-1"></i>Send &amp; Alert Driver
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
 
 @endsection

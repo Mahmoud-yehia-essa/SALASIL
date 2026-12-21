@@ -128,6 +128,8 @@ class User extends Authenticatable
             'phone_verified_at' => 'datetime',
             'password' => 'hashed',
             'dateofbirth' => 'date',
+            'country_id' => 'integer',
+            'city_id' => 'integer',
             'is_verified' => 'boolean',
             'credit' => 'decimal:3',
         ];

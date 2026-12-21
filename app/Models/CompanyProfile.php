@@ -25,6 +25,7 @@ class CompanyProfile extends Model
     ];
 
     protected $casts = [
+        'user_id' => 'integer',
         'required_documents' => 'array',
     ];
 

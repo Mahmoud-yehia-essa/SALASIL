@@ -71,6 +71,7 @@
             <ul>
                 <li><a href="{{ route('add.driver.truck') }}"><i class='bx bx-radio-circle'></i>Assign Truck to Driver</a></li>
                 <li><a href="{{ route('all.driver.trucks') }}"><i class='bx bx-radio-circle'></i>All Driver Trucks</a></li>
+                <li><a href="{{ route('admin.driver.shared.documents') }}"><i class='bx bx-folder-plus text-info'></i>Send Docs to Drivers</a></li>
             </ul>
         </li>
 
@@ -129,6 +130,7 @@
                 <li><a href="{{ route('all.scheduled.trips') }}"><i class='bx bx-radio-circle'></i>All Scheduled Trips</a></li>
                 <li><a href="{{ route('add.scheduled.trip.order') }}"><i class='bx bx-radio-circle'></i>Add Trip Order</a></li>
                 <li><a href="{{ route('all.scheduled.trip.orders') }}"><i class='bx bx-radio-circle'></i>All Trip Orders</a></li>
+                <li><a href="{{ route('admin.driver.shared.documents') }}"><i class='bx bx-folder-plus text-info'></i>Driver Shared Documents</a></li>
                 <li>
                     <a href="{{ route('all.quote.feedbacks') }}">
                         <i class='bx bx-radio-circle'></i>Rate Feedback

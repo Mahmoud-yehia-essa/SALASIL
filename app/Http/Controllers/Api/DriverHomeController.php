@@ -16,7 +16,10 @@ use App\Models\DriverTruck;
 use App\Models\DriverProfile;
 use App\Models\TruckType;
 use App\Models\TruckSubType;
+use App\Support\TripTranslationHelper;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -26,6 +29,88 @@ use Illuminate\Support\Str;
 class DriverHomeController extends Controller
 {
     /**
+     * Each driver has strictly 24 hours to accept a trip offer.
+     * Once 24 hours elapse for that driver, the trip disappears for that driver
+     * permanently and can no longer be accepted by that driver.
+     */
+    private const REQUEST_ACCEPT_TTL_HOURS = 24;
+
+    private array $driverCreatedCache = [];
+
+    private function resolveDriverCreatedAt(int $driverId): ?Carbon
+    {
+        if (!array_key_exists($driverId, $this->driverCreatedCache)) {
+            $drv = $driverId > 0 ? User::select('id', 'created_at')->find($driverId) : null;
+            $this->driverCreatedCache[$driverId] = ($drv && $drv->created_at)
+                ? Carbon::parse($drv->created_at)
+                : null;
+        }
+        return $this->driverCreatedCache[$driverId];
+    }
+
+    /**
+     * Compute the immutable 24-hour acceptance window for a specific (driverId, offerKey).
+     */
+    private function resolveDriverOfferWindow(
+        int $driverId,
+        string $offerKey,
+        $entityCreatedAt = null,
+        bool $isDirectInvitation = false,
+        $explicitExpiresAt = null
+    ): array {
+        $baseCreated = $entityCreatedAt ? Carbon::parse($entityCreatedAt) : now();
+
+        if ($isDirectInvitation) {
+            $offeredAt = $baseCreated;
+        } else {
+            $cacheKey = "salasil_drv_offer_window_v1_{$driverId}_{$offerKey}";
+            $cachedIso = null;
+            try {
+                $cachedIso = Cache::get($cacheKey);
+            } catch (\Throwable $e) {
+            }
+
+            if (is_string($cachedIso) && $cachedIso !== '') {
+                $offeredAt = Carbon::parse($cachedIso);
+            } else {
+                $drvCreated = $this->resolveDriverCreatedAt($driverId);
+                $offeredAt = ($drvCreated && $drvCreated->gt($baseCreated))
+                    ? $drvCreated->copy()
+                    : $baseCreated->copy();
+                try {
+                    Cache::forever($cacheKey, $offeredAt->toIso8601String());
+                } catch (\Throwable $e) {
+                }
+            }
+        }
+
+        $expiresAt = $explicitExpiresAt
+            ? Carbon::parse($explicitExpiresAt)
+            : $offeredAt->copy()->addHours(self::REQUEST_ACCEPT_TTL_HOURS);
+        $remaining = (int) now()->diffInSeconds($expiresAt, false);
+
+        return [
+            'offered_at'        => $offeredAt,
+            'expires_at'        => $expiresAt,
+            'remaining_seconds' => max(0, $remaining),
+            'is_expired'        => $remaining <= 0,
+            'is_expiring_soon'  => $remaining > 0 && $remaining <= 7200,
+        ];
+    }
+
+    private function localizedExpiredOfferMessage(Request $request): string
+    {
+        $lang = strtolower(substr((string) $request->header('Accept-Language', 'en'), 0, 2));
+        if ($lang === 'ar') {
+            return 'انتهت مهلة الـ 24 ساعة المتاحة لقبول هذه الرحلة.';
+        }
+        if ($lang === 'ur') {
+            return 'اس ٹرپ کو قبول کرنے کی 24 گھنٹے کی مدت ختم ہو چکی ہے۔';
+        }
+        return 'The 24-hour window to accept this trip request has expired.';
+    }
+
+    /**
      * Get home statistics and active trip summary for the driver.
      */
     public function homeStats(Request $request)
@@ -33,6 +118,10 @@ class DriverHomeController extends Controller
         $driverId = (int) $this->resolveDriverId($request);
         $driver = User::find($driverId);
         $user = $driver;
+        $accountMeta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($driver);
+        $fleetScopeIds = $accountMeta['is_transport_company']
+            ? array_merge([$driverId], \App\Services\TransportCompanyService::getCompanyDriverIds($driverId))
+            : [$driverId];
 
         // 2. Count "Trip Requests" (Pending invitations + Matching new customer orders + Open scheduled trips + Direct shipment invitations)
         $countryFilter = $this->resolveDriverCountryFilter($request);
@@ -49,9 +138,13 @@ class DriverHomeController extends Controller
             ->where('driver_id', $driverId)
             ->where('status', 'pending')
             ->get()
-            ->filter(function ($sInv) use ($countryFilter, $driverTruckTypeId, $driverTruckSubTypeId) {
+            ->filter(function ($sInv) use ($driverId, $countryFilter, $driverTruckTypeId, $driverTruckSubTypeId) {
                 $sh = $sInv->shipment;
                 if (!$sh) {
+                    return false;
+                }
+                $win = $this->resolveDriverOfferWindow((int) $driverId, 'shipment_inv_' . $sInv->id, $sInv->created_at, true);
+                if ($win['is_expired']) {
                     return false;
                 }
                 if ($driverTruckTypeId && $sh->truck_type_id && (int) $sh->truck_type_id !== (int) $driverTruckTypeId) {
@@ -68,8 +161,13 @@ class DriverHomeController extends Controller
 
         $tripRequestsCount = $scheduledRequestsCount + $shipmentRequestsCount;
 
-        // 3. Count "Active Trips" (Accepted invitations where THIS driver hasn't completed delivery yet)
-        $acceptedScheduledTripsCount = ScheduledTripDriverInvitation::where('driver_id', $driverId)
+        // 3. Count "Active Trips" (Accepted invitations where THIS driver or transport company fleet hasn't completed delivery yet)
+        $acceptedScheduledTripsCount = ScheduledTripDriverInvitation::where(function ($oq) use ($driverId, $fleetScopeIds, $accountMeta) {
+                $oq->whereIn('driver_id', $fleetScopeIds);
+                if ($accountMeta['is_transport_company'] && Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id')) {
+                    $oq->orWhere('transport_company_id', $driverId);
+                }
+            })
             ->where('status', 'accepted')
             ->where(function ($q) {
                 $q->whereNull('driver_stage')
@@ -154,8 +252,15 @@ class DriverHomeController extends Controller
             'scheduledTripOrder.dropoffCity',
             'scheduledTripOrder.truckType',
             'scheduledTripOrder.shipmentType',
+            'driver',
+            'driverTruck',
         ])
-            ->where('driver_id', $driverId)
+            ->where(function ($oq) use ($driverId, $fleetScopeIds, $accountMeta) {
+                $oq->whereIn('driver_id', $fleetScopeIds);
+                if ($accountMeta['is_transport_company'] && Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id')) {
+                    $oq->orWhere('transport_company_id', $driverId);
+                }
+            })
             ->where('status', 'accepted')
             ->where(function ($q) {
                 $q->whereNull('driver_stage')
@@ -337,6 +442,19 @@ class DriverHomeController extends Controller
                 'earnings'              => (float) $totalEarnings,
                 'earnings_formatted'    => number_format($totalEarnings, 0, '.', '') . ' KD',
                 'active_trip'           => $activeTripData,
+                'has_active_trip_lock'  => !$accountMeta['is_transport_company'] && ((int) $activeTripsCount > 0),
+                'driver_account_type'   => $accountMeta['driver_account_type'],
+                'is_transport_company'  => $accountMeta['is_transport_company'],
+                'is_company_driver'     => $accountMeta['is_company_driver'],
+                'parent_company_id'     => $accountMeta['parent_company_id'],
+                'parent_company_name'   => $accountMeta['parent_company_name'],
+                'parent_company_code'   => $accountMeta['parent_company_code'],
+                'parent_company_phone'  => $accountMeta['parent_company_phone'],
+                'transport_company_name'=> $accountMeta['transport_company_name'],
+                'commercial_register'   => $accountMeta['commercial_register'],
+                'can_withdraw_earnings' => $accountMeta['can_withdraw_earnings'],
+                'fleet_drivers_count'   => $accountMeta['fleet_drivers_count'],
+                'fleet_trucks_count'    => $accountMeta['fleet_trucks_count'],
             ]
         ], 200);
     }
@@ -516,9 +634,17 @@ class DriverHomeController extends Controller
 
         return (float) DB::transaction(function () use ($driverId, $inv, $trip, $order, $phase, $totalPayout, $paymentType) {
             $lockedInv = $inv ? ScheduledTripDriverInvitation::where('id', $inv->id)->lockForUpdate()->first() : null;
-            $driver = User::where('id', $driverId)->lockForUpdate()->first();
+            $executingDriver = User::where('id', $driverId)->first();
+            $beneficiaryId = \App\Services\TransportCompanyService::resolvePayoutBeneficiaryUserId($driverId, $lockedInv);
+            $driver = User::where('id', $beneficiaryId)->lockForUpdate()->first();
             if (!$driver) {
                 return 0.0;
+            }
+            $execDriverSuffix = '';
+            if ($executingDriver && $beneficiaryId !== $driverId) {
+                $execName = trim(($executingDriver->fname ?? '') . ' ' . ($executingDriver->lname ?? '')) ?: ('Driver #' . $executingDriver->id);
+                $execCode = $executingDriver->client_code ? " [{$executingDriver->client_code}]" : '';
+                $execDriverSuffix = " · Executed by {$execName}{$execCode}";
             }
 
             $upfrontHalf = round($totalPayout * 0.5, 2);
@@ -608,7 +734,7 @@ class DriverHomeController extends Controller
                 'amount'                       => $creditAmount,
                 'type'                         => 'trip_earnings',
                 'balance_after'                => $newBal,
-                'description'                  => $desc,
+                'description'                  => $desc . $execDriverSuffix,
             ]);
 
             if ($lockedInv) {
@@ -696,16 +822,42 @@ class DriverHomeController extends Controller
      */
     private function resolveDriverCountryFilter(Request $request): array
     {
-        $rawCode = strtoupper(trim((string) $request->input('current_country_code', '')));
-        $rawName = trim((string) $request->input('current_country', ''));
+        $overrideCode = strtoupper(trim((string) $request->input('filter_country_code', '')));
+        $filterCityId = $request->filled('filter_city_id') && is_numeric($request->input('filter_city_id'))
+            ? (int) $request->input('filter_city_id')
+            : null;
+        $filterCityName = trim((string) $request->input('filter_city', ''));
+
+        if ($overrideCode === 'ALL_GCC' || $overrideCode === 'GCC' || $overrideCode === 'ALL') {
+            return [
+                'has_filter'   => true,
+                'is_all_gcc'   => true,
+                'country_id'   => null,
+                'country_code' => 'ALL_GCC',
+                'country_name' => 'All GCC Countries',
+                'raw_name'     => 'ALL_GCC',
+                'city_id'      => $filterCityId,
+                'city_name'    => $filterCityName,
+            ];
+        }
+
+        $rawCode = $overrideCode !== ''
+            ? $overrideCode
+            : strtoupper(trim((string) $request->input('current_country_code', '')));
+        $rawName = $overrideCode !== ''
+            ? ''
+            : trim((string) $request->input('current_country', ''));
 
         if ($rawCode === '' && $rawName === '') {
             return [
                 'has_filter'   => false,
+                'is_all_gcc'   => false,
                 'country_id'   => null,
                 'country_code' => '',
                 'country_name' => '',
                 'raw_name'     => '',
+                'city_id'      => $filterCityId,
+                'city_name'    => $filterCityName,
             ];
         }
 
@@ -738,10 +890,13 @@ class DriverHomeController extends Controller
 
         return [
             'has_filter'   => true,
+            'is_all_gcc'   => false,
             'country_id'   => $matched ? (int) $matched->id : null,
             'country_code' => $matched ? strtoupper(trim((string) $matched->code)) : $rawCode,
             'country_name' => $matched ? trim((string) $matched->name_en) : $rawName,
             'raw_name'     => $rawName,
+            'city_id'      => $filterCityId,
+            'city_name'    => $filterCityName,
         ];
     }
 
@@ -846,6 +1001,21 @@ class DriverHomeController extends Controller
         if (empty($countryFilter['has_filter'])) {
             // Require a verified driver GPS country before exposing trip requests.
             return false;
+        }
+
+        if (!empty($countryFilter['is_all_gcc'])) {
+            if ($originCountry) {
+                $code = strtoupper(trim((string) $originCountry->code));
+                if (in_array($code, ['KW', 'SA', 'AE', 'QA', 'BH', 'OM'], true)) {
+                    return true;
+                }
+                foreach (['KW', 'SA', 'AE', 'QA', 'BH', 'OM'] as $gccIso) {
+                    if ($this->countryAliasesMatch($originCountry, '', $gccIso)) {
+                        return true;
+                    }
+                }
+            }
+            return $originCountryId !== null;
         }
 
         if (!empty($countryFilter['country_id'])) {
@@ -990,6 +1160,32 @@ class DriverHomeController extends Controller
         ], 200);
     }
 
+    private function matchesOriginCity(?int $originCityId, $originCity, array $countryFilter): bool
+    {
+        $targetCityId = $countryFilter['city_id'] ?? null;
+        $targetCityName = trim((string) ($countryFilter['city_name'] ?? ''));
+
+        if (!$targetCityId && $targetCityName === '') {
+            return true; // All regions / cities inside the selected country
+        }
+
+        if ($targetCityId && $originCityId !== null && (int) $originCityId === (int) $targetCityId) {
+            return true;
+        }
+
+        if ($targetCityName !== '' && $originCity) {
+            $normTarget = $this->normalizeCountryToken($targetCityName);
+            $en = $this->normalizeCountryToken((string) ($originCity->name_en ?? ''));
+            $ar = $this->normalizeCountryToken((string) ($originCity->name_ar ?? ''));
+            $ur = $this->normalizeCountryToken((string) ($originCity->name_ur ?? ''));
+            if ($normTarget !== '' && ($normTarget === $en || $normTarget === $ar || $normTarget === $ur)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Fetch matching pending invitations, new uninvited orders, and open scheduled trips for a driver.
      */
@@ -1004,11 +1200,29 @@ class DriverHomeController extends Controller
             ];
         }
 
-        [$driverTruckTypeId, $driverTruckSubTypeId] = $this->resolveDriverTruckFilters($driverId);
+        $driverUser = User::find($driverId);
+        $accountMeta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($driverUser);
+        $isTransportCompany = (bool) $accountMeta['is_transport_company'];
+        $isCompanyDriver = (bool) $accountMeta['is_company_driver'];
 
+        [$driverTruckTypeId, $driverTruckSubTypeId] = $this->resolveDriverTruckFilters($driverId);
+        $companyTruckTypeIds = $isTransportCompany
+            ? \App\Services\TransportCompanyService::getCompanyFleetTruckTypeIds($driverId)
+            : ($driverTruckTypeId ? [(int) $driverTruckTypeId] : []);
+        if ($isTransportCompany && empty($companyTruckTypeIds) && $driverTruckTypeId) {
+            $companyTruckTypeIds = [(int) $driverTruckTypeId];
+        }
+
+        $expiryCutoff = now()->subHours(self::REQUEST_ACCEPT_TTL_HOURS);
         $excludedTripIds = ScheduledTripDriverInvitation::where('driver_id', $driverId)
-            ->whereIn('status', ['rejected', 'accepted'])
             ->whereNull('scheduled_trip_order_id')
+            ->where(function ($q) use ($expiryCutoff) {
+                $q->whereIn('status', ['rejected', 'accepted', 'canceled', 'completed'])
+                  ->orWhere(function ($pq) use ($expiryCutoff) {
+                      $pq->where('status', 'pending')
+                         ->where('created_at', '<=', $expiryCutoff);
+                  });
+            })
             ->pluck('scheduled_trip_id')
             ->filter()
             ->toArray();
@@ -1036,36 +1250,61 @@ class DriverHomeController extends Controller
             ->where('status', 'pending')
             ->latest()
             ->get()
-            ->filter(function ($inv) use ($countryFilter, $driverTruckTypeId, $driverTruckSubTypeId) {
+            ->filter(function ($inv) use ($driverId, $countryFilter, $driverTruckTypeId, $driverTruckSubTypeId, $isTransportCompany, $companyTruckTypeIds) {
                 $ord = $inv->scheduledTripOrder;
                 $trip = $inv->scheduledTrip;
                 if (!$trip && !$ord) {
                     return false;
                 }
 
-                $itemTruckTypeId = $ord
-                    ? ($ord->truck_type_id ?: ($trip ? $trip->truck_type_id : null))
-                    : ($trip ? $trip->truck_type_id : null);
-                if ($driverTruckTypeId && $itemTruckTypeId && (int) $itemTruckTypeId !== (int) $driverTruckTypeId) {
+                $explicitExp = ($ord && !empty($ord->offer_expires_at)) ? $ord->offer_expires_at : null;
+                $win = $this->resolveDriverOfferWindow($driverId, 'inv_' . $inv->id, $inv->created_at, true, $explicitExp);
+                if ($win['is_expired']) {
                     return false;
                 }
 
-                $itemTruckSubTypeId = $ord
-                    ? ($ord->truck_sub_type_id ?: ($trip ? $trip->truck_sub_type_id : null))
-                    : ($trip ? $trip->truck_sub_type_id : null);
-                if ($driverTruckSubTypeId && $itemTruckSubTypeId && (int) $itemTruckSubTypeId !== (int) $driverTruckSubTypeId) {
-                    return false;
+                $itemTruckTypeId = $ord
+                    ? ($ord->truck_type_id ?: ($trip ? $trip->truck_type_id : null))
+                    : ($trip ? $trip->truck_type_id : null);
+                if ($isTransportCompany) {
+                    if (!empty($companyTruckTypeIds) && $itemTruckTypeId && !in_array((int) $itemTruckTypeId, $companyTruckTypeIds, true)) {
+                        return false;
+                    }
+                } else {
+                    if ($driverTruckTypeId && $itemTruckTypeId && (int) $itemTruckTypeId !== (int) $driverTruckTypeId) {
+                        return false;
+                    }
+                    $itemTruckSubTypeId = $ord
+                        ? ($ord->truck_sub_type_id ?: ($trip ? $trip->truck_sub_type_id : null))
+                        : ($trip ? $trip->truck_sub_type_id : null);
+                    if ($driverTruckSubTypeId && $itemTruckSubTypeId && (int) $itemTruckSubTypeId !== (int) $driverTruckSubTypeId) {
+                        return false;
+                    }
                 }
 
                 if ($ord) {
                     [$countryId, $country] = $this->resolveOrderOriginCountry($ord);
+                    $origCity = $ord->pickupCity ?: ($trip && $trip->route ? $trip->route->originCity : null);
                 } else {
                     [$countryId, $country] = $this->resolveTripOriginCountry($trip);
+                    $origCity = ($trip && $trip->route) ? $trip->route->originCity : null;
                 }
 
-                return $this->matchesOriginCountry($countryId, $country, $countryFilter);
+                if (!$this->matchesOriginCountry($countryId, $country, $countryFilter)) {
+                    return false;
+                }
+                return $this->matchesOriginCity($origCity ? (int) $origCity->id : null, $origCity, $countryFilter);
             })
             ->values();
+
+        if ($isCompanyDriver) {
+            // Company-employed drivers execute trips dispatched to them by their company
+            return [
+                'invitations'    => $invitations,
+                'matchingOrders' => collect(),
+                'matchingTrips'  => collect(),
+            ];
+        }
 
         $seenOrderIds = $invitations->pluck('scheduled_trip_order_id')->filter()->values()->toArray();
         $seenTripIds = $invitations->whereNull('scheduled_trip_order_id')
@@ -1074,10 +1313,11 @@ class DriverHomeController extends Controller
             ->values()
             ->toArray();
 
-        // Orders already handled by THIS driver (accepted, completed, rejected, pending invitation)
+        // For individual drivers: exclude orders already handled.
+        // For transport companies: exclude ONLY orders explicitly rejected by the company, so remaining slots on multi-truck orders stay bookable!
         $handledOrderIds = ScheduledTripDriverInvitation::whereNotNull('scheduled_trip_order_id')
             ->where('driver_id', $driverId)
-            ->whereIn('status', ['pending', 'accepted', 'rejected', 'completed'])
+            ->whereIn('status', $isTransportCompany ? ['pending', 'rejected'] : ['pending', 'accepted', 'rejected', 'completed'])
             ->pluck('scheduled_trip_order_id')
             ->unique()
             ->values()
@@ -1093,7 +1333,8 @@ class DriverHomeController extends Controller
             ->map(fn($rows) => $rows->max('updated_at'));
 
         $matchingOrders = collect();
-        if ($driverTruckTypeId) {
+        $effectiveTypeIds = $isTransportCompany ? $companyTruckTypeIds : ($driverTruckTypeId ? [(int) $driverTruckTypeId] : []);
+        if (!empty($effectiveTypeIds) || $isTransportCompany) {
             $orderQuery = ScheduledTripOrder::with([
                 'scheduledTrip.route.originCountry',
                 'scheduledTrip.route.originCity',
@@ -1114,16 +1355,19 @@ class DriverHomeController extends Controller
                 ->whereIn('status', ['new', 'confirmed'])
                 ->whereHas('scheduledTrip', function ($sq) {
                     $sq->whereNotIn('status', ['completed', 'cancelled', 'canceled']);
-                })
-                ->where(function ($q) use ($driverTruckTypeId) {
-                    $q->where('truck_type_id', $driverTruckTypeId)
-                      ->orWhere(function ($tq) use ($driverTruckTypeId) {
-                          $tq->whereNull('truck_type_id')
-                             ->whereHas('scheduledTrip', fn($sq) => $sq->where('truck_type_id', $driverTruckTypeId));
-                      });
                 });
 
-            if ($driverTruckSubTypeId) {
+            if (!empty($effectiveTypeIds)) {
+                $orderQuery->where(function ($q) use ($effectiveTypeIds) {
+                    $q->whereIn('truck_type_id', $effectiveTypeIds)
+                      ->orWhere(function ($tq) use ($effectiveTypeIds) {
+                          $tq->whereNull('truck_type_id')
+                             ->whereHas('scheduledTrip', fn($sq) => $sq->whereIn('truck_type_id', $effectiveTypeIds));
+                      });
+                });
+            }
+
+            if (!$isTransportCompany && $driverTruckSubTypeId) {
                 $orderQuery->where(function ($q) use ($driverTruckSubTypeId) {
                     $q->where('truck_sub_type_id', $driverTruckSubTypeId)
                       ->orWhere(function ($nq) use ($driverTruckSubTypeId) {
@@ -1144,12 +1388,21 @@ class DriverHomeController extends Controller
             }
 
             $matchingOrders = $orderQuery->latest()->get()->filter(function ($ord) use ($completedTripCutoffs, $driverId, $countryFilter) {
+                $explicitExp = !empty($ord->offer_expires_at) ? $ord->offer_expires_at : null;
+                $win = $this->resolveDriverOfferWindow($driverId, 'order_' . $ord->id, $ord->created_at, false, $explicitExp);
+                if ($win['is_expired']) {
+                    return false;
+                }
                 $cutoff = $completedTripCutoffs->get($ord->scheduled_trip_id);
                 if ($cutoff && $ord->created_at && $ord->created_at->lte($cutoff)) {
                     return false;
                 }
                 [$countryId, $country] = $this->resolveOrderOriginCountry($ord);
                 if (!$this->matchesOriginCountry($countryId, $country, $countryFilter)) {
+                    return false;
+                }
+                $origCity = $ord->pickupCity ?: ($ord->scheduledTrip && $ord->scheduledTrip->route ? $ord->scheduledTrip->route->originCity : null);
+                if (!$this->matchesOriginCity($origCity ? (int) $origCity->id : null, $origCity, $countryFilter)) {
                     return false;
                 }
                 $required = max(1, (int) ($ord->number_of_trucks ?: $ord->booked_capacity ?: 1));
@@ -1159,7 +1412,7 @@ class DriverHomeController extends Controller
                 if ($acceptedCount === 0 && $ord->driver_id && (int) $ord->driver_id !== $driverId) {
                     return false;
                 }
-                // Show order to remaining drivers as long as fleet slots remain open
+                // Show order to remaining drivers / transport companies as long as fleet slots remain open
                 return ($required - $acceptedCount) > 0;
             })->values();
         }
@@ -1202,10 +1455,14 @@ class DriverHomeController extends Controller
                 });
             }
 
-            $matchingTrips = $matchingQuery->latest()->get()->filter(function ($trip) use ($countryFilter) {
+            $matchingTrips = $matchingQuery->latest()->get()->filter(function ($trip) use ($driverId, $countryFilter) {
                 // Open/unlimited scheduled trip templates (number_of_trucks <= 0) wait for a customer order
                 // so the customer chooses how many trucks are needed before dispatching to drivers.
                 if ((int) ($trip->number_of_trucks ?? 0) <= 0) {
+                    return false;
+                }
+                $win = $this->resolveDriverOfferWindow($driverId, 'trip_' . $trip->id, $trip->created_at, false);
+                if ($win['is_expired']) {
                     return false;
                 }
                 [$countryId, $country] = $this->resolveTripOriginCountry($trip);
@@ -1241,7 +1498,13 @@ class DriverHomeController extends Controller
         $trip = null;
         $inv = null;
 
-        if (preg_match('/^#?(?:order_|ORD-)(\d+)/i', $cleanId, $om)) {
+        if (preg_match('/^#?inv_(\d+)/i', $cleanId, $im)) {
+            $inv = ScheduledTripDriverInvitation::find((int) $im[1]);
+            if ($inv) {
+                $trip = $inv->scheduledTrip;
+                $order = $inv->scheduledTripOrder;
+            }
+        } elseif (preg_match('/^#?(?:order_|ORD-)(\d+)/i', $cleanId, $om)) {
             $order = ScheduledTripOrder::find((int) $om[1]);
             if ($order) {
                 $trip = $order->scheduledTrip;
@@ -1709,6 +1972,11 @@ class DriverHomeController extends Controller
     public function activeTrips(Request $request)
     {
         $driverId = (int) $this->resolveDriverId($request);
+        $driverUser = User::find($driverId);
+        $accountMeta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($driverUser);
+        $fleetScopeIds = $accountMeta['is_transport_company']
+            ? array_merge([$driverId], \App\Services\TransportCompanyService::getCompanyDriverIds($driverId))
+            : [$driverId];
 
         $invitations = ScheduledTripDriverInvitation::with([
             'scheduledTrip.route.originCity',
@@ -1721,8 +1989,15 @@ class DriverHomeController extends Controller
             'scheduledTripOrder.dropoffCity',
             'scheduledTripOrder.truckType',
             'scheduledTripOrder.shipmentType',
+            'driver',
+            'driverTruck',
         ])
-            ->where('driver_id', $driverId)
+            ->where(function ($oq) use ($driverId, $fleetScopeIds, $accountMeta) {
+                $oq->whereIn('driver_id', $fleetScopeIds);
+                if ($accountMeta['is_transport_company'] && Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id')) {
+                    $oq->orWhere('transport_company_id', $driverId);
+                }
+            })
             ->where('status', 'accepted')
             ->where(function ($q) {
                 $q->whereNull('driver_stage')
@@ -1827,8 +2102,19 @@ class DriverHomeController extends Controller
             $note = $order && $order->notes ? $order->notes : ($trip->notes ?: '');
             $remainingStages = $this->resolveRemainingStagesCount($orderStatus);
 
+            $assignedDrv = $inv->driver;
+            $assignedDrvName = $assignedDrv
+                ? (trim(($assignedDrv->fname ?? '') . ' ' . ($assignedDrv->lname ?? '')) ?: ('Driver #' . $assignedDrv->id))
+                : null;
+            $assignedPlate = optional($inv->driverTruck)->plate_number;
+
             $list[] = [
-                'id'                   => 'TRP-' . $trip->id,
+                'id'                   => $accountMeta['is_transport_company'] ? ('inv_' . $inv->id) : ('TRP-' . $trip->id),
+                'invitation_id'        => (int) $inv->id,
+                'assigned_driver_id'   => $inv->driver_id ? (int) $inv->driver_id : null,
+                'assigned_driver_name' => $assignedDrvName,
+                'assigned_driver_code' => $assignedDrv->client_code ?? null,
+                'assigned_truck_plate' => $assignedPlate,
                 'trip_id'              => $trip->id,
                 'order_id'             => $order ? $order->id : null,
                 'order_number'         => $order ? $order->order_number : null,
@@ -1857,6 +2143,9 @@ class DriverHomeController extends Controller
                 'truck_type_ar'        => $truckTypeAr,
                 'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
+                'note_en'              => TripTranslationHelper::trilingual($note)['en'],
+                'note_ar'              => TripTranslationHelper::trilingual($note)['ar'],
+                'note_ur'              => TripTranslationHelper::trilingual($note)['ur'],
                 'cargo_type'           => $cargoType,
                 'cargo_type_ar'        => $cargoTypeAr,
                 'cargo_type_ur'        => $cargoTypeUr,
@@ -2069,6 +2358,9 @@ class DriverHomeController extends Controller
                 'truck_type_ur'       => $truckTypeUr,
                 'note'                => '',
                 'rejection_reason'    => $inv->rejection_reason ? trim((string) $inv->rejection_reason) : '',
+                'rejection_reason_en' => $inv->rejection_reason ? TripTranslationHelper::trilingual((string) $inv->rejection_reason)['en'] : '',
+                'rejection_reason_ar' => $inv->rejection_reason ? TripTranslationHelper::trilingual((string) $inv->rejection_reason)['ar'] : '',
+                'rejection_reason_ur' => $inv->rejection_reason ? TripTranslationHelper::trilingual((string) $inv->rejection_reason)['ur'] : '',
                 'rejected_at'         => $inv->updated_at ? $inv->updated_at->toIso8601String() : null,
                 'cargo_type'          => $cargoType,
                 'cargo_type_ar'       => $cargoTypeAr,
@@ -2145,6 +2437,9 @@ class DriverHomeController extends Controller
                 'truck_type_ur'       => $truckTypeUr,
                 'note'                => '',
                 'rejection_reason'    => $sInv->rejection_reason ? trim((string) $sInv->rejection_reason) : '',
+                'rejection_reason_en' => $sInv->rejection_reason ? TripTranslationHelper::trilingual((string) $sInv->rejection_reason)['en'] : '',
+                'rejection_reason_ar' => $sInv->rejection_reason ? TripTranslationHelper::trilingual((string) $sInv->rejection_reason)['ar'] : '',
+                'rejection_reason_ur' => $sInv->rejection_reason ? TripTranslationHelper::trilingual((string) $sInv->rejection_reason)['ur'] : '',
                 'rejected_at'         => $sInv->updated_at ? $sInv->updated_at->toIso8601String() : null,
                 'cargo_type'          => $cargoType,
                 'cargo_type_ar'       => $cargoTypeAr,
@@ -2232,6 +2527,15 @@ class DriverHomeController extends Controller
                 'status'  => false,
                 'message' => 'Unauthenticated driver',
             ], 401);
+        }
+
+        $wDriver = User::find($driverId);
+        $wMeta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($wDriver);
+        if ($wMeta['is_company_driver']) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'مستحقات الرحلات تودع مباشرة في محفظة شركة النقل التابع لها.',
+            ], 403);
         }
 
         $driver = User::find($driverId);
@@ -2671,6 +2975,15 @@ class DriverHomeController extends Controller
                 'status'  => false,
                 'message' => 'Unauthenticated driver',
             ], 401);
+        }
+
+        $wDriver = User::find($driverId);
+        $wMeta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($wDriver);
+        if ($wMeta['is_company_driver']) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'مستحقات الرحلات تودع مباشرة في محفظة شركة النقل التابع لها.',
+            ], 403);
         }
 
         $validator = Validator::make($request->all(), [
@@ -3639,12 +3952,21 @@ class DriverHomeController extends Controller
             $category = ($tripDateTimestamp > strtotime('today 23:59:59')) ? 'upcoming' : 'today';
             $statusTag = ($category === 'upcoming') ? 'Upcoming' : 'New';
 
+            $invWin = $this->resolveDriverOfferWindow($driverId, 'inv_' . $inv->id, $inv->created_at, true);
+            if ($invWin['is_expired']) {
+                continue;
+            }
+
             $items[] = [
                 'id'                   => (string) $inv->id,
                 'trip_id'              => (string) ($trip ? $trip->id : ($order ? $order->scheduled_trip_id : '')),
                 'order_number'         => $order ? $order->order_number : null,
                 'status_tag'           => $statusTag,
-                'posted_ago'           => 'Posted ' . $inv->created_at->diffForHumans(null, true) . ' ago',
+                'posted_ago'           => 'Posted ' . $invWin['offered_at']->diffForHumans(null, true) . ' ago',
+                'offered_at'           => $invWin['offered_at']->toIso8601String(),
+                'expires_at'           => $invWin['expires_at']->toIso8601String(),
+                'remaining_seconds'    => $invWin['remaining_seconds'],
+                'is_expired'           => $invWin['is_expired'],
                 'has_unread_dot'       => true,
                 'from_city'            => $originCity,
                 'from_city_en'         => $originCity,
@@ -3678,6 +4000,9 @@ class DriverHomeController extends Controller
                 'truck_type_ar'        => $truckTypeAr,
                 'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
+                'note_en'              => TripTranslationHelper::trilingual($note)['en'],
+                'note_ar'              => TripTranslationHelper::trilingual($note)['ar'],
+                'note_ur'              => TripTranslationHelper::trilingual($note)['ur'],
                 'cargo_type'           => $cargoType,
                 'cargo_type_en'        => $cargoType,
                 'cargo_type_ar'        => $cargoTypeAr,
@@ -3751,12 +4076,22 @@ class DriverHomeController extends Controller
             $category = ($tripDateTimestamp > strtotime('today 23:59:59')) ? 'upcoming' : 'today';
             $statusTag = ($category === 'upcoming') ? 'Upcoming' : 'New';
 
+            $ordExplicitExp = !empty($ord->offer_expires_at) ? $ord->offer_expires_at : null;
+            $ordWin = $this->resolveDriverOfferWindow($driverId, 'order_' . $ord->id, $ord->created_at, false, $ordExplicitExp);
+            if ($ordWin['is_expired']) {
+                continue;
+            }
+
             $items[] = [
                 'id'                   => 'order_' . $ord->id,
                 'trip_id'              => (string) ($trip ? $trip->id : $ord->scheduled_trip_id),
                 'order_number'         => $ord->order_number,
                 'status_tag'           => $fleet['required'] > 1 ? "{$fleet['remaining']} left" : $statusTag,
-                'posted_ago'           => $ord->created_at ? 'Posted ' . $ord->created_at->diffForHumans(null, true) . ' ago' : 'Posted recently',
+                'posted_ago'           => 'Posted ' . $ordWin['offered_at']->diffForHumans(null, true) . ' ago',
+                'offered_at'           => $ordWin['offered_at']->toIso8601String(),
+                'expires_at'           => $ordWin['expires_at']->toIso8601String(),
+                'remaining_seconds'    => $ordWin['remaining_seconds'],
+                'is_expired'           => $ordWin['is_expired'],
                 'has_unread_dot'       => true,
                 'from_city'            => $originCity,
                 'from_city_en'         => $originCity,
@@ -3790,6 +4125,9 @@ class DriverHomeController extends Controller
                 'truck_type_ar'        => $truckTypeAr,
                 'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
+                'note_en'              => TripTranslationHelper::trilingual($note)['en'],
+                'note_ar'              => TripTranslationHelper::trilingual($note)['ar'],
+                'note_ur'              => TripTranslationHelper::trilingual($note)['ur'],
                 'cargo_type'           => $cargoType,
                 'cargo_type_en'        => $cargoType,
                 'cargo_type_ar'        => $cargoTypeAr,
@@ -3854,12 +4192,21 @@ class DriverHomeController extends Controller
             $category = ($tripDateTimestamp > strtotime('today 23:59:59')) ? 'upcoming' : 'today';
             $statusTag = $fleet['required'] > 1 ? "{$fleet['remaining']} left" : (($category === 'upcoming') ? 'Upcoming' : 'New');
 
+            $tripWin = $this->resolveDriverOfferWindow($driverId, 'trip_' . $trip->id, $trip->created_at, false);
+            if ($tripWin['is_expired']) {
+                continue;
+            }
+
             $items[] = [
                 'id'                   => 'trip_' . $trip->id,
                 'trip_id'              => (string) $trip->id,
                 'order_number'         => null,
                 'status_tag'           => $statusTag,
-                'posted_ago'           => 'Posted ' . $trip->created_at->diffForHumans(null, true) . ' ago',
+                'posted_ago'           => 'Posted ' . $tripWin['offered_at']->diffForHumans(null, true) . ' ago',
+                'offered_at'           => $tripWin['offered_at']->toIso8601String(),
+                'expires_at'           => $tripWin['expires_at']->toIso8601String(),
+                'remaining_seconds'    => $tripWin['remaining_seconds'],
+                'is_expired'           => $tripWin['is_expired'],
                 'has_unread_dot'       => true,
                 'from_city'            => $originCity,
                 'from_city_en'         => $originCity,
@@ -3893,6 +4240,9 @@ class DriverHomeController extends Controller
                 'truck_type_ar'        => $truckTypeAr,
                 'truck_type_ur'        => $truckTypeUr,
                 'note'                 => $note,
+                'note_en'              => TripTranslationHelper::trilingual($note)['en'],
+                'note_ar'              => TripTranslationHelper::trilingual($note)['ar'],
+                'note_ur'              => TripTranslationHelper::trilingual($note)['ur'],
                 'cargo_type'           => $cargoType,
                 'cargo_type_en'        => $cargoType,
                 'cargo_type_ar'        => $cargoTypeAr,
@@ -3927,6 +4277,10 @@ class DriverHomeController extends Controller
         foreach ($shipmentInvs as $sInv) {
             $sh = $sInv->shipment;
             if (!$sh) continue;
+            $shWin = $this->resolveDriverOfferWindow($driverId, 'shipment_inv_' . $sInv->id, $sInv->created_at, true);
+            if ($shWin['is_expired']) {
+                continue;
+            }
             if ($driverTruckTypeId && $sh->truck_type_id && (int) $sh->truck_type_id !== (int) $driverTruckTypeId) {
                 continue;
             }
@@ -3960,7 +4314,11 @@ class DriverHomeController extends Controller
                 'id'                   => 'shipment_inv_' . $sInv->id,
                 'trip_id'              => (string) $sh->id,
                 'status_tag'           => 'New',
-                'posted_ago'           => 'Posted ' . $sInv->created_at->diffForHumans(null, true) . ' ago',
+                'posted_ago'           => 'Posted ' . $shWin['offered_at']->diffForHumans(null, true) . ' ago',
+                'offered_at'           => $shWin['offered_at']->toIso8601String(),
+                'expires_at'           => $shWin['expires_at']->toIso8601String(),
+                'remaining_seconds'    => $shWin['remaining_seconds'],
+                'is_expired'           => $shWin['is_expired'],
                 'has_unread_dot'       => true,
                 'from_city'            => $shFromCity,
                 'from_city_ar'         => $shFromCityAr,
@@ -3987,6 +4345,9 @@ class DriverHomeController extends Controller
                 'truck_type_ar'        => $shTruckTypeAr,
                 'truck_type_ur'        => $shTruckTypeUr,
                 'note'                 => $sh->special_instructions ?: '',
+                'note_en'              => TripTranslationHelper::trilingual($sh->special_instructions ?: '')['en'],
+                'note_ar'              => TripTranslationHelper::trilingual($sh->special_instructions ?: '')['ar'],
+                'note_ur'              => TripTranslationHelper::trilingual($sh->special_instructions ?: '')['ur'],
                 'cargo_type'           => $shCargoType,
                 'cargo_type_ar'        => $shCargoTypeAr,
                 'cargo_type_ur'        => $shCargoTypeUr,
@@ -4078,6 +4439,7 @@ class DriverHomeController extends Controller
                 if (empty($sCustomerName)) $sCustomerName = 'Shipper';
 
                 $sDistInfo = $this->resolveTripDistance(null, null, $sh);
+                $sInvWin = $this->resolveDriverOfferWindow((int) $driverId, 'shipment_inv_' . $sInv->id, $sInv->created_at, true);
 
                 return response()->json([
                     'status'  => true,
@@ -4088,7 +4450,12 @@ class DriverHomeController extends Controller
                         'order_number'           => null,
                         'trip_id'                => (string) $sh->id,
                         'status'                 => 'New request',
-                        'posted_ago'             => 'Posted ' . $sInv->created_at->diffForHumans(null, true) . ' ago',
+                        'invitation_state'       => $sInv->status ?: 'pending',
+                        'posted_ago'             => 'Posted ' . $sInvWin['offered_at']->diffForHumans(null, true) . ' ago',
+                        'offered_at'             => $sInvWin['offered_at']->toIso8601String(),
+                        'expires_at'             => $sInvWin['expires_at']->toIso8601String(),
+                        'remaining_seconds'      => $sInv->status === 'pending' ? $sInvWin['remaining_seconds'] : null,
+                        'is_expired'             => $sInv->status === 'pending' ? $sInvWin['is_expired'] : false,
                         'from_city'              => $sOriginCity,
                         'from_city_ar'           => $sOriginCityAr,
                         'from_city_ur'           => $sOriginCityUr,
@@ -4466,6 +4833,15 @@ class DriverHomeController extends Controller
             : false;
         // Use customer's entered cargo description for instructions/notes
         $instructions = $goodsDescription ?: ($order && $order->notes ? $order->notes : '');
+        $customerNotesRaw = $order && $order->notes ? (string) $order->notes : '';
+        $truckNotesRaw = $order && $order->truck_notes ? (string) $order->truck_notes : '';
+        $shipmentNameTr = TripTranslationHelper::trilingual($shipmentName);
+        $goodsDescTr = TripTranslationHelper::trilingual($goodsDescription);
+        $instructionsTr = TripTranslationHelper::trilingual($instructions);
+        $customerNotesTr = TripTranslationHelper::trilingual($customerNotesRaw);
+        $truckNotesTr = TripTranslationHelper::trilingual($truckNotesRaw);
+        $pickupInstTr = TripTranslationHelper::trilingual($pickupInstructions);
+        $deliveryInstTr = TripTranslationHelper::trilingual($deliveryInstructions);
 
         // Customer details (strictly real DB data, no mock fallbacks)
         $customer = $order ? $order->customer : null;
@@ -4495,27 +4871,19 @@ class DriverHomeController extends Controller
 
         $customerTripsCount = $customer ? \App\Models\ScheduledTripOrder::where('customer_id', $customer->id)->count() : 0;
 
-        // Customer uploaded documents
-        $documents = [];
-        if ($order && is_array($order->documents)) {
-            foreach ($order->documents as $doc) {
-                if (!is_array($doc)) continue;
-                $documents[] = [
-                    'title'       => $doc['title'] ?? 'Document',
-                    'file_name'   => $doc['file_name'] ?? '',
-                    'file_url'    => $doc['file_url'] ?? '',
-                    'file_size'   => $doc['file_size'] ?? '',
-                    'file_type'   => $doc['file_type'] ?? 'pdf',
-                    'is_required' => (bool) ($doc['is_required'] ?? false),
-                ];
-            }
-        }
+        // Customer & Admin shared documents for this order
+        $documents = $order
+            ? \App\Services\DriverSharedDocumentService::normalizeOrderDocumentsList($order, (int) $driverId)
+            : [];
 
-        $postedAgo = $invitation
-            ? 'Posted ' . $invitation->created_at->diffForHumans(null, true) . ' ago'
-            : ($order && $order->created_at
-                ? 'Posted ' . $order->created_at->diffForHumans(null, true) . ' ago'
-                : ($trip ? 'Posted ' . $trip->created_at->diffForHumans(null, true) . ' ago' : 'Posted recently'));
+        $invState = $invitation ? ($invitation->status ?: 'pending') : 'pending';
+        $detailWin = $invitation
+            ? $this->resolveDriverOfferWindow((int) $driverId, 'inv_' . $invitation->id, $invitation->created_at, true)
+            : ($order
+                ? $this->resolveDriverOfferWindow((int) $driverId, 'order_' . $order->id, $order->created_at, false)
+                : $this->resolveDriverOfferWindow((int) $driverId, 'trip_' . ($trip ? $trip->id : '1'), $trip ? $trip->created_at : null, false));
+
+        $postedAgo = 'Posted ' . $detailWin['offered_at']->diffForHumans(null, true) . ' ago';
 
         $payoutGuarantee = $pricing['payment_type'] === 'split_50_50'
             ? 'Split payout: 50% credited to your wallet when starting transit + 50% upon delivery sign-off.'
@@ -4530,7 +4898,12 @@ class DriverHomeController extends Controller
                 'order_number'           => $order ? $order->order_number : null,
                 'trip_id'                => $trip ? (string) $trip->id : ($order ? (string) $order->scheduled_trip_id : ''),
                 'status'                 => 'New request',
+                'invitation_state'       => $invState,
                 'posted_ago'             => $postedAgo,
+                'offered_at'             => $detailWin['offered_at']->toIso8601String(),
+                'expires_at'             => $detailWin['expires_at']->toIso8601String(),
+                'remaining_seconds'      => $invState === 'pending' ? $detailWin['remaining_seconds'] : null,
+                'is_expired'             => $invState === 'pending' ? $detailWin['is_expired'] : false,
                 'from_city'              => $originCity,
                 'from_city_en'           => $originCity,
                 'from_city_ar'           => $originCityAr,
@@ -4567,18 +4940,27 @@ class DriverHomeController extends Controller
                 'pickup_time_slot'       => $pickupTimeSlot,
                 'loading_contact_name'   => $loadingContactName,
                 'loading_contact_phone'  => $loadingContactPhone,
-                'pickup_instructions'    => $pickupInstructions,
-                'dropoff_title'          => $dropoffTitle,
-                'dropoff_address'        => $dropoffAddress,
-                'dropoff_area'           => $dropoffArea,
-                'dropoff_lat'            => $dropoffLat,
-                'dropoff_lng'            => $dropoffLng,
-                'dropoff_time'           => $dropoffTime,
-                'dropoff_time_slot'      => $dropoffTimeSlot,
-                'arrival_contact_name'   => $arrivalContactName,
-                'arrival_contact_phone'  => $arrivalContactPhone,
-                'delivery_instructions'  => $deliveryInstructions,
-                'shipment_name'          => $shipmentName,
+                'pickup_instructions'      => $pickupInstructions,
+                'pickup_instructions_en'   => $pickupInstTr['en'],
+                'pickup_instructions_ar'   => $pickupInstTr['ar'],
+                'pickup_instructions_ur'   => $pickupInstTr['ur'],
+                'dropoff_title'            => $dropoffTitle,
+                'dropoff_address'          => $dropoffAddress,
+                'dropoff_area'             => $dropoffArea,
+                'dropoff_lat'              => $dropoffLat,
+                'dropoff_lng'              => $dropoffLng,
+                'dropoff_time'             => $dropoffTime,
+                'dropoff_time_slot'        => $dropoffTimeSlot,
+                'arrival_contact_name'     => $arrivalContactName,
+                'arrival_contact_phone'    => $arrivalContactPhone,
+                'delivery_instructions'    => $deliveryInstructions,
+                'delivery_instructions_en' => $deliveryInstTr['en'],
+                'delivery_instructions_ar' => $deliveryInstTr['ar'],
+                'delivery_instructions_ur' => $deliveryInstTr['ur'],
+                'shipment_name'            => $shipmentName,
+                'shipment_name_en'         => $shipmentNameTr['en'],
+                'shipment_name_ar'         => $shipmentNameTr['ar'],
+                'shipment_name_ur'         => $shipmentNameTr['ur'],
                 'cargo_type'             => $cargoType,
                 'cargo_type_en'          => $cargoType,
                 'cargo_type_ar'          => $cargoTypeAr,
@@ -4607,10 +4989,24 @@ class DriverHomeController extends Controller
                 'packages_count'         => $packagesCount,
                 'is_fragile'             => $isFragile,
                 'goods_description'      => $goodsDescription,
+                'goods_description_en'   => $goodsDescTr['en'],
+                'goods_description_ar'   => $goodsDescTr['ar'],
+                'goods_description_ur'   => $goodsDescTr['ur'],
                 'hs_code'                => $hsCode,
                 'special_equipment'      => $specialEquipment,
                 'customs_clearance'      => $customsClearance,
                 'instructions'           => $instructions,
+                'instructions_en'        => $instructionsTr['en'],
+                'instructions_ar'        => $instructionsTr['ar'],
+                'instructions_ur'        => $instructionsTr['ur'],
+                'customer_notes'         => $customerNotesRaw,
+                'customer_notes_en'      => $customerNotesTr['en'],
+                'customer_notes_ar'      => $customerNotesTr['ar'],
+                'customer_notes_ur'      => $customerNotesTr['ur'],
+                'truck_notes'            => $truckNotesRaw,
+                'truck_notes_en'         => $truckNotesTr['en'],
+                'truck_notes_ar'         => $truckNotesTr['ar'],
+                'truck_notes_ur'         => $truckNotesTr['ur'],
                 'documents'              => $documents,
                 'customer_name'          => $customerName,
                 'customer_company'       => $customerCompany,
@@ -4694,6 +5090,16 @@ class DriverHomeController extends Controller
             }
 
             $wasAlreadyAccepted = $sInv->status === 'accepted';
+            if ($action === 'accept' && !$wasAlreadyAccepted) {
+                $sWin = $this->resolveDriverOfferWindow((int) $driverId, 'shipment_inv_' . $sInv->id, $sInv->created_at, true);
+                if ($sWin['is_expired']) {
+                    return response()->json([
+                        'status'  => false,
+                        'code'    => 'REQUEST_EXPIRED',
+                        'message' => $this->localizedExpiredOfferMessage($request),
+                    ], 422);
+                }
+            }
             if ($action === 'accept') {
                 $sInv->status = 'accepted';
                 $sInv->rejection_reason = null;
@@ -4770,16 +5176,92 @@ class DriverHomeController extends Controller
             ], 404);
         }
 
+        // Enforce strict 24-hour acceptance window for THIS driver
+        // Enforce strict 24-hour (or custom offer_expires_at) acceptance window for THIS driver
+        $responderMeta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($user);
+        $isTransportCompanyResponder = (bool) $responderMeta['is_transport_company'];
+        $rawAssignments = $request->input('assignments');
+        $companyAssignments = [];
+        if ($isTransportCompanyResponder && is_array($rawAssignments) && !empty($rawAssignments)) {
+            $seenSubDrv = [];
+            foreach ($rawAssignments as $aRow) {
+                if (is_array($aRow) && !empty($aRow['driver_id'])) {
+                    $dId = (int) $aRow['driver_id'];
+                    if ($dId > 0 && !in_array($dId, $seenSubDrv, true)) {
+                        $seenSubDrv[] = $dId;
+                        $companyAssignments[] = [
+                            'driver_id' => $dId,
+                            'truck_id'  => !empty($aRow['truck_id']) ? (int) $aRow['truck_id'] : null,
+                        ];
+                    }
+                }
+            }
+        } elseif ($isTransportCompanyResponder && $request->filled('assigned_driver_id')) {
+            $companyAssignments[] = [
+                'driver_id' => (int) $request->input('assigned_driver_id'),
+                'truck_id'  => $request->filled('assigned_truck_id') ? (int) $request->input('assigned_truck_id') : null,
+            ];
+        }
+
+        if ($action === 'accept') {
+            $alreadyAcceptedByDriver = !$isTransportCompanyResponder && ($invitation && in_array($invitation->status, ['accepted', 'completed'], true));
+            if (!$isTransportCompanyResponder && !$alreadyAcceptedByDriver && $targetOrder) {
+                $existingOrdInv = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $targetOrder->id)
+                    ->where('driver_id', $driverId)
+                    ->latest()
+                    ->first();
+                if ($existingOrdInv && in_array($existingOrdInv->status, ['accepted', 'completed'], true)) {
+                    $alreadyAcceptedByDriver = true;
+                } elseif ($existingOrdInv && $existingOrdInv->status === 'pending') {
+                    $invitation = $existingOrdInv;
+                }
+            } elseif (!$isTransportCompanyResponder && !$alreadyAcceptedByDriver && $targetTrip && !$invitation) {
+                $existingTrpInv = ScheduledTripDriverInvitation::where('scheduled_trip_id', $targetTrip->id)
+                    ->whereNull('scheduled_trip_order_id')
+                    ->where('driver_id', $driverId)
+                    ->latest()
+                    ->first();
+                if ($existingTrpInv && in_array($existingTrpInv->status, ['accepted', 'completed'], true)) {
+                    $alreadyAcceptedByDriver = true;
+                } elseif ($existingTrpInv && $existingTrpInv->status === 'pending') {
+                    $invitation = $existingTrpInv;
+                }
+            }
+
+            if (!$alreadyAcceptedByDriver) {
+                $explicitOrderExpiry = ($targetOrder && !empty($targetOrder->offer_expires_at))
+                    ? $targetOrder->offer_expires_at
+                    : null;
+                $acceptWin = $invitation
+                    ? $this->resolveDriverOfferWindow((int) $driverId, 'inv_' . $invitation->id, $invitation->created_at, true, $explicitOrderExpiry)
+                    : ($targetOrder
+                        ? $this->resolveDriverOfferWindow((int) $driverId, 'order_' . $targetOrder->id, $targetOrder->created_at, false, $explicitOrderExpiry)
+                        : $this->resolveDriverOfferWindow((int) $driverId, 'trip_' . $targetTrip->id, $targetTrip->created_at, false));
+                if ($acceptWin['is_expired']) {
+                    return response()->json([
+                        'status'  => false,
+                        'code'    => 'REQUEST_EXPIRED',
+                        'message' => $this->localizedExpiredOfferMessage($request),
+                    ], 422);
+                }
+            }
+        }
+
         $slotError = null;
         $slotErrorCode = null;
         $activeTripId = null;
         $fleetStats = null;
         $newlyAccepted = false;
+        $notifiedCompanyDriverIds = [];
+        $hasTransportCompCol = Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id');
 
         DB::transaction(function () use (
             $action,
             $driverId,
             $rejectionReason,
+            $isTransportCompanyResponder,
+            $companyAssignments,
+            $hasTransportCompCol,
             &$targetOrder,
             &$targetTrip,
             &$invitation,
@@ -4787,10 +5269,11 @@ class DriverHomeController extends Controller
             &$slotErrorCode,
             &$activeTripId,
             &$fleetStats,
-            &$newlyAccepted
+            &$newlyAccepted,
+            &$notifiedCompanyDriverIds
         ) {
-            if ($action === 'accept') {
-                // Serialize concurrent accept attempts by the same driver
+            if ($action === 'accept' && !$isTransportCompanyResponder) {
+                // Serialize concurrent accept attempts by the same individual/company-employed driver
                 User::where('id', $driverId)->lockForUpdate()->first();
                 $ongoingInv = $this->findDriverOngoingInvitation(
                     (int) $driverId,
@@ -4820,6 +5303,120 @@ class DriverHomeController extends Controller
 
             $pricing = $this->resolveDriverTripPricing($targetTrip, $targetOrder, $invitation);
             $offeredPrice = (float) $pricing['driver_price'];
+
+            // Transport company multi-truck / specific-driver dispatch branch
+            if ($action === 'accept' && $isTransportCompanyResponder && !empty($companyAssignments)) {
+                $allowedSubIds = array_merge(
+                    [(int) $driverId],
+                    \App\Services\TransportCompanyService::getCompanyDriverIds((int) $driverId)
+                );
+                $requestedCount = count($companyAssignments);
+
+                if ($targetOrder) {
+                    $required = max(1, (int) ($targetOrder->number_of_trucks ?: $targetOrder->booked_capacity ?: 1));
+                    $alreadyClaimedTotal = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $targetOrder->id)
+                        ->whereIn('status', ['accepted', 'completed'])
+                        ->count();
+                    $remainingSlots = max(0, $required - $alreadyClaimedTotal);
+                    if ($remainingSlots < $requestedCount) {
+                        $slotError = $remainingSlots <= 0
+                            ? "All {$required} truck slot(s) for this order have already been claimed."
+                            : "Only {$remainingSlots} truck slot(s) remain available on this order (you selected {$requestedCount}).";
+                        return;
+                    }
+                } elseif ($targetTrip) {
+                    $required = max(1, (int) ($targetTrip->number_of_trucks ?: 1));
+                    $alreadyClaimedTotal = ScheduledTripDriverInvitation::where('scheduled_trip_id', $targetTrip->id)
+                        ->whereNull('scheduled_trip_order_id')
+                        ->whereIn('status', ['accepted', 'completed'])
+                        ->count();
+                    $remainingSlots = max(0, $required - $alreadyClaimedTotal);
+                    if ($remainingSlots < $requestedCount) {
+                        $slotError = "Only {$remainingSlots} truck slot(s) remain available on this trip.";
+                        return;
+                    }
+                }
+
+                foreach ($companyAssignments as $aItem) {
+                    $subDrvId = (int) $aItem['driver_id'];
+                    if (!in_array($subDrvId, $allowedSubIds, true)) {
+                        $slotError = 'Selected driver does not belong to your transport company.';
+                        return;
+                    }
+                    if ($subDrvId !== (int) $driverId && \App\Services\TransportCompanyService::isDriverCurrentlyBusy($subDrvId)) {
+                        $busyUser = User::find($subDrvId);
+                        $bName = $busyUser ? (trim(($busyUser->fname ?? '') . ' ' . ($busyUser->lname ?? '')) ?: ('#' . $subDrvId)) : ('#' . $subDrvId);
+                        $slotError = "Driver {$bName} is currently executing another active trip.";
+                        return;
+                    }
+                }
+
+                foreach ($companyAssignments as $idx => $aItem) {
+                    $subDrvId = (int) $aItem['driver_id'];
+                    $subProf = DriverProfile::where('user_id', $subDrvId)->first();
+                    $subTruckId = !empty($aItem['truck_id'])
+                        ? (int) $aItem['truck_id']
+                        : (($subProf && !empty($subProf->assigned_truck_id))
+                            ? (int) $subProf->assigned_truck_id
+                            : \App\Services\CustomerTripNotificationService::resolveDefaultTruckId($subDrvId));
+
+                    $invPayload = [
+                        'scheduled_trip_id'       => $targetOrder ? $targetOrder->scheduled_trip_id : ($targetTrip ? $targetTrip->id : null),
+                        'scheduled_trip_order_id' => $targetOrder ? $targetOrder->id : null,
+                        'driver_id'               => $subDrvId,
+                        'driver_truck_id'         => $subTruckId,
+                        'offered_price'           => $offeredPrice,
+                        'channel'                 => 'in_app',
+                        'status'                  => 'accepted',
+                        'driver_stage'            => 'confirmed',
+                        'accepted_at'             => now(),
+                        'rejection_reason'        => null,
+                    ];
+                    if ($hasTransportCompCol) {
+                        $invPayload['transport_company_id'] = (int) $driverId;
+                    }
+
+                    if ($idx === 0 && $invitation && $invitation->status === 'pending') {
+                        $invitation->fill($invPayload);
+                        $invitation->save();
+                    } else {
+                        $invitation = ScheduledTripDriverInvitation::updateOrCreate(
+                            [
+                                'scheduled_trip_order_id' => $targetOrder ? $targetOrder->id : null,
+                                'scheduled_trip_id'       => $targetOrder ? $targetOrder->scheduled_trip_id : ($targetTrip ? $targetTrip->id : null),
+                                'driver_id'               => $subDrvId,
+                            ],
+                            $invPayload
+                        );
+                    }
+                    $newlyAccepted = true;
+                    if ($subDrvId !== (int) $driverId) {
+                        $notifiedCompanyDriverIds[] = ['driver_id' => $subDrvId, 'invitation_id' => $invitation->id];
+                    }
+                }
+
+                if ($targetOrder) {
+                    if (empty($targetOrder->driver_id)) {
+                        $targetOrder->driver_id = (int) $companyAssignments[0]['driver_id'];
+                    }
+                    if (in_array(strtolower((string) $targetOrder->status), ['new', 'pending', ''])) {
+                        $targetOrder->status = 'confirmed';
+                    }
+                    $targetOrder->save();
+                }
+                if ($targetTrip) {
+                    if (empty($targetTrip->driver_id)) {
+                        $targetTrip->driver_id = (int) $companyAssignments[0]['driver_id'];
+                    }
+                    if (in_array(strtolower((string) $targetTrip->status), ['completed', 'cancelled', 'canceled'])) {
+                        $targetTrip->status = 'boarding';
+                    }
+                    $targetTrip->save();
+                }
+
+                $fleetStats = $this->getOrderFleetStats($targetOrder, $targetTrip);
+                return;
+            }
 
             if ($action === 'accept') {
                 if ($targetOrder) {
@@ -4952,10 +5549,45 @@ class DriverHomeController extends Controller
         }
 
         if ($action === 'accept' && $newlyAccepted && ($targetOrder || $targetTrip)) {
-            $this->notifyCustomerTripStage($targetOrder, $targetTrip, 'accepted', $driverId, [
-                'driver' => $user,
+            $primaryAcceptedDriverId = !empty($companyAssignments)
+                ? (int) $companyAssignments[0]['driver_id']
+                : (int) $driverId;
+            $primaryAcceptedUser = $primaryAcceptedDriverId === (int) $driverId
+                ? $user
+                : User::find($primaryAcceptedDriverId);
+
+            $this->notifyCustomerTripStage($targetOrder, $targetTrip, 'accepted', $primaryAcceptedDriverId, [
+                'driver' => $primaryAcceptedUser ?: $user,
                 'fleet'  => $fleetStats,
             ]);
+
+            if (!empty($notifiedCompanyDriverIds)) {
+                $compName = $responderMeta['transport_company_name'] ?: (trim(($user->fname ?? '') . ' ' . ($user->lname ?? '')) ?: 'Transport Company');
+                $ordCode = $targetOrder ? ($targetOrder->order_number ?: ('STO-' . $targetOrder->id)) : ('TRP-' . ($targetTrip ? $targetTrip->id : '1'));
+                $origCity = ($targetOrder && $targetOrder->pickupCity) ? $targetOrder->pickupCity : ($targetTrip && $targetTrip->route ? $targetTrip->route->originCity : null);
+                $destCity = ($targetOrder && $targetOrder->dropoffCity) ? $targetOrder->dropoffCity : ($targetTrip && $targetTrip->route ? $targetTrip->route->destinationCity : null);
+                $rEn = ($origCity && $destCity) ? (($origCity->name_en ?: '') . ' → ' . ($destCity->name_en ?: '')) : '';
+                $rAr = ($origCity && $destCity) ? (($origCity->name_ar ?: $origCity->name_en ?: '') . ' ← ' . ($destCity->name_ar ?: $destCity->name_en ?: '')) : '';
+                $rUr = ($origCity && $destCity) ? (($origCity->name_ur ?: $origCity->name_ar ?: '') . ' ← ' . ($destCity->name_ur ?: $destCity->name_ar ?: '')) : '';
+
+                foreach ($notifiedCompanyDriverIds as $nRow) {
+                    \App\Services\TransportCompanyService::notifyCompanyDriverOfAssignment(
+                        (int) $nRow['driver_id'],
+                        $compName,
+                        $ordCode,
+                        $rEn,
+                        $rAr,
+                        $rUr,
+                        $targetOrder ? $targetOrder->id : null,
+                        (int) $nRow['invitation_id']
+                    );
+                    if ($targetOrder) {
+                        \App\Services\DriverSharedDocumentService::notifyDriverOfExistingOrderDocuments((int) $nRow['driver_id'], $targetOrder);
+                    }
+                }
+            } elseif ($targetOrder) {
+                \App\Services\DriverSharedDocumentService::notifyDriverOfExistingOrderDocuments((int) $driverId, $targetOrder);
+            }
         }
 
         return response()->json([
@@ -5399,27 +6031,36 @@ class DriverHomeController extends Controller
             ? date('D d M Y', strtotime($order->receiving_date)) . ($order->receiving_time ? ' · ' . substr($order->receiving_time, 0, 5) : '')
             : ($trip && $trip->trip_date ? date('D d M Y', strtotime($trip->trip_date . ' +1 day')) . ' · 09:00' : 'Fri 17 Jul 2026 · 09:00');
 
+        $pickupInstLocTr = TripTranslationHelper::trilingual($pickupInstructions);
+        $deliveryInstLocTr = TripTranslationHelper::trilingual($deliveryInstructions);
+
         return [
-            'pickup_title'          => $pickupTitle,
-            'pickup_address'        => $pickupAddress,
-            'pickup_area'           => $pickupArea,
-            'pickup_lat'            => $pickupLat,
-            'pickup_lng'            => $pickupLng,
-            'pickup_time'           => $pickupTime,
-            'pickup_time_slot'      => $pickupTimeSlot,
-            'loading_contact_name'  => $loadingContactName,
-            'loading_contact_phone' => $loadingContactPhone,
-            'pickup_instructions'   => $pickupInstructions,
-            'dropoff_title'         => $dropoffTitle,
-            'dropoff_address'       => $dropoffAddress,
-            'dropoff_area'          => $dropoffArea,
-            'dropoff_lat'           => $dropoffLat,
-            'dropoff_lng'           => $dropoffLng,
-            'dropoff_time'          => $dropoffTime,
-            'dropoff_time_slot'     => $dropoffTimeSlot,
-            'arrival_contact_name'  => $arrivalContactName,
-            'arrival_contact_phone' => $arrivalContactPhone,
-            'delivery_instructions' => $deliveryInstructions,
+            'pickup_title'             => $pickupTitle,
+            'pickup_address'           => $pickupAddress,
+            'pickup_area'              => $pickupArea,
+            'pickup_lat'               => $pickupLat,
+            'pickup_lng'               => $pickupLng,
+            'pickup_time'              => $pickupTime,
+            'pickup_time_slot'         => $pickupTimeSlot,
+            'loading_contact_name'     => $loadingContactName,
+            'loading_contact_phone'    => $loadingContactPhone,
+            'pickup_instructions'      => $pickupInstructions,
+            'pickup_instructions_en'   => $pickupInstLocTr['en'],
+            'pickup_instructions_ar'   => $pickupInstLocTr['ar'],
+            'pickup_instructions_ur'   => $pickupInstLocTr['ur'],
+            'dropoff_title'            => $dropoffTitle,
+            'dropoff_address'          => $dropoffAddress,
+            'dropoff_area'             => $dropoffArea,
+            'dropoff_lat'              => $dropoffLat,
+            'dropoff_lng'              => $dropoffLng,
+            'dropoff_time'             => $dropoffTime,
+            'dropoff_time_slot'        => $dropoffTimeSlot,
+            'arrival_contact_name'     => $arrivalContactName,
+            'arrival_contact_phone'    => $arrivalContactPhone,
+            'delivery_instructions'    => $deliveryInstructions,
+            'delivery_instructions_en' => $deliveryInstLocTr['en'],
+            'delivery_instructions_ar' => $deliveryInstLocTr['ar'],
+            'delivery_instructions_ur' => $deliveryInstLocTr['ur'],
         ];
     }
 
@@ -6000,6 +6641,9 @@ class DriverHomeController extends Controller
                         : $pricing['payout_label']),
                 'stages'                 => $stages,
                 'checklist'              => $checklist,
+                'documents'              => $order
+                    ? \App\Services\DriverSharedDocumentService::normalizeOrderDocumentsList($order, (int) $driverId)
+                    : [],
             ], $loc),
         ], 200);
     }
@@ -6730,7 +7374,9 @@ class DriverHomeController extends Controller
 
             $defaultRoute = $resolvedType === 'order'
                 ? '/driver_trip_requests_screen'
-                : ($resolvedType === 'payment' ? '/driver_earnings_screen' : null);
+                : ($resolvedType === 'payment'
+                    ? '/driver_earnings_screen'
+                    : ($resolvedType === 'document' ? '/driver_received_documents_screen' : null));
 
             $titleEn = $data['title_en'] ?? ($data['title'] ?? 'Notification');
             $bodyEn  = $data['body_en'] ?? ($data['body'] ?? '');
@@ -7438,6 +8084,55 @@ class DriverHomeController extends Controller
             'status'  => true,
             'message' => 'Truck removed successfully',
             'data'    => $list,
+        ], 200);
+    }
+
+    /**
+     * List all shared documents (sent by Customer during booking/mid-trip or by Administration) for this driver.
+     */
+    public function sharedDocuments(Request $request)
+    {
+        $driverId = (int) $this->resolveDriverId($request);
+        $summary = \App\Services\DriverSharedDocumentService::listForDriver($driverId);
+
+        return response()->json([
+            'status'                => true,
+            'message'               => 'Driver shared documents retrieved successfully',
+            'unread_count'          => $summary['unread_count'],
+            'unread_customer_count' => $summary['unread_customer_count'],
+            'unread_admin_count'    => $summary['unread_admin_count'],
+            'data'                  => $summary['documents'],
+        ], 200);
+    }
+
+    /**
+     * Mark a shared document (or all unread documents when doc_id === "all") as seen by this driver.
+     */
+    public function markSharedDocumentSeen(Request $request)
+    {
+        $driverId = (int) $this->resolveDriverId($request);
+        $docId = trim((string) $request->input('doc_id', ''));
+        $orderId = $request->filled('order_id') && is_numeric($request->input('order_id'))
+            ? (int) $request->input('order_id')
+            : null;
+
+        if ($docId === '') {
+            return response()->json([
+                'status'  => false,
+                'message' => 'doc_id is required',
+            ], 422);
+        }
+
+        \App\Services\DriverSharedDocumentService::markSeenByDriver($driverId, $docId, $orderId);
+        $summary = \App\Services\DriverSharedDocumentService::listForDriver($driverId);
+
+        return response()->json([
+            'status'                => true,
+            'message'               => 'Document marked as seen',
+            'unread_count'          => $summary['unread_count'],
+            'unread_customer_count' => $summary['unread_customer_count'],
+            'unread_admin_count'    => $summary['unread_admin_count'],
+            'data'                  => $summary['documents'],
         ], 200);
     }
 

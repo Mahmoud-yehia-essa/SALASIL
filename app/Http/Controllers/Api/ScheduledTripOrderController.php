@@ -8,6 +8,8 @@ use App\Models\ScheduledTrip;
 use App\Models\Invoice;
 use App\Models\User;
 use App\Models\WalletTransaction;
+use App\Services\DriverSharedDocumentService;
+use App\Support\TripTranslationHelper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
@@ -344,16 +346,22 @@ class ScheduledTripOrderController extends Controller
                 'started_at'        => optional($inv->started_at)->toIso8601String(),
                 'completed_at'      => optional($inv->completed_at)->toIso8601String(),
                 'updated_at'        => optional($inv->updated_at)->toIso8601String(),
-                'proof_of_delivery' => $matchedPod ? [
-                    'id'                => $matchedPod->id,
-                    'receiver_name'     => $matchedPod->receiver_name,
-                    'receiver_phone'    => $matchedPod->receiver_phone,
-                    'receiver_civil_id' => $matchedPod->receiver_civil_id,
-                    'notes'             => $matchedPod->notes,
-                    'signature_url'     => $matchedPod->signature_url,
-                    'photos_urls'       => $matchedPod->photos_urls,
-                    'delivered_at'      => optional($matchedPod->delivered_at ?? $matchedPod->created_at)->toIso8601String(),
-                ] : null,
+                'proof_of_delivery' => $matchedPod ? (function () use ($matchedPod) {
+                    $podNotesTr = TripTranslationHelper::trilingual($matchedPod->notes);
+                    return [
+                        'id'                => $matchedPod->id,
+                        'receiver_name'     => $matchedPod->receiver_name,
+                        'receiver_phone'    => $matchedPod->receiver_phone,
+                        'receiver_civil_id' => $matchedPod->receiver_civil_id,
+                        'notes'             => $matchedPod->notes,
+                        'notes_en'          => $podNotesTr['en'],
+                        'notes_ar'          => $podNotesTr['ar'],
+                        'notes_ur'          => $podNotesTr['ur'],
+                        'signature_url'     => $matchedPod->signature_url,
+                        'photos_urls'       => $matchedPod->photos_urls,
+                        'delivered_at'      => optional($matchedPod->delivered_at ?? $matchedPod->created_at)->toIso8601String(),
+                    ];
+                })() : null,
             ];
         })->values()->all();
 
@@ -404,6 +412,42 @@ class ScheduledTripOrderController extends Controller
         $order->setAttribute('fleet_remaining', $remaining);
         $order->setAttribute('fleet_ready', $fleetReady);
         $order->setAttribute('assigned_drivers', $assignedDrivers);
+
+        if (!empty($order->shipment_name)) {
+            $shipTitleTr = TripTranslationHelper::trilingual((string) $order->shipment_name);
+            $order->setAttribute('shipment_name_en', $shipTitleTr['en']);
+            $order->setAttribute('shipment_name_ar', $shipTitleTr['ar']);
+            $order->setAttribute('shipment_name_ur', $shipTitleTr['ur']);
+        }
+        if (!empty($order->goods_description)) {
+            $goodsDescTr = TripTranslationHelper::trilingual((string) $order->goods_description);
+            $order->setAttribute('goods_description_en', $goodsDescTr['en']);
+            $order->setAttribute('goods_description_ar', $goodsDescTr['ar']);
+            $order->setAttribute('goods_description_ur', $goodsDescTr['ur']);
+        }
+
+        $normalizedDocs = DriverSharedDocumentService::normalizeOrderDocumentsList($order);
+        $order->setAttribute('documents', $normalizedDocs);
+        $order->setAttribute('shared_documents', $normalizedDocs);
+
+        // Offer countdown & expiry metadata for multi-truck & standard orders
+        \App\Services\TransportCompanyService::ensureSchema();
+        $offerHours = (int) ($order->offer_duration_hours ?? 24);
+        if ($offerHours <= 0) {
+            $offerHours = 24;
+        }
+        $offerExpiresAt = !empty($order->offer_expires_at)
+            ? \Carbon\Carbon::parse($order->offer_expires_at)
+            : ($order->created_at ? $order->created_at->copy()->addHours($offerHours) : now()->addHours($offerHours));
+        $offerRemainingSec = max(0, (int) now()->diffInSeconds($offerExpiresAt, false));
+        $isCancelledOrDone = in_array(strtolower((string) $order->status), ['delivered', 'completed', 'canceled', 'cancelled'], true);
+        $hasUnfilledSlots = !$isCancelledOrDone && $remaining > 0;
+
+        $order->setAttribute('offer_duration_hours', $offerHours);
+        $order->setAttribute('offer_expires_at', $offerExpiresAt->toIso8601String());
+        $order->setAttribute('offer_remaining_seconds', $hasUnfilledSlots ? $offerRemainingSec : 0);
+        $order->setAttribute('is_offer_expired', $hasUnfilledSlots && $offerRemainingSec <= 0);
+        $order->setAttribute('is_offer_expiring_soon', $hasUnfilledSlots && $offerRemainingSec > 0 && $offerRemainingSec <= 7200);
 
         return $order;
     }
@@ -622,15 +666,21 @@ class ScheduledTripOrderController extends Controller
                     $sizeBytes = @filesize(public_path('upload/order_documents/' . $uniqueName));
                     $sizeFormatted = $sizeBytes > 1048576 ? round($sizeBytes / 1048576, 2) . ' MB' : round($sizeBytes / 1024, 1) . ' KB';
 
+                    $relPath = 'upload/order_documents/' . $uniqueName;
                     $savedDocuments[] = [
-                        'title'         => $titles[$idx] ?? ('Document ' . ($idx + 1)),
-                        'file_name'     => $uniqueName,
-                        'file_path'     => 'upload/order_documents/' . $uniqueName,
-                        'original_name' => $file->getClientOriginalName(),
-                        'file_size'     => $sizeFormatted,
-                        'file_type'     => strtolower($ext),
-                        'is_required'   => isset($reqList[$idx]) && ($reqList[$idx] == '1' || $reqList[$idx] === true),
-                        'uploaded_at'   => now()->format('Y-m-d H:i:s'),
+                        'doc_id'          => 'doc_' . date('YmdHis') . '_' . strtolower(\Illuminate\Support\Str::random(8)),
+                        'title'           => $titles[$idx] ?? ('Document ' . ($idx + 1)),
+                        'sender_role'     => 'customer',
+                        'sender_id'       => $customerId,
+                        'file_name'       => $uniqueName,
+                        'file_path'       => $relPath,
+                        'file_url'        => url($relPath),
+                        'original_name'   => $file->getClientOriginalName(),
+                        'file_size'       => $sizeFormatted,
+                        'file_type'       => strtolower($ext),
+                        'is_required'     => isset($reqList[$idx]) && ($reqList[$idx] == '1' || $reqList[$idx] === true),
+                        'uploaded_at'     => now()->format('Y-m-d H:i:s'),
+                        'seen_by_drivers' => [],
                     ];
                 }
             }
@@ -686,6 +736,16 @@ class ScheduledTripOrderController extends Controller
                 : (in_array($trip->driver_payment_type, ['full_after', 'split_50_50'], true)
                     ? $trip->driver_payment_type
                     : 'full_after');
+        }
+        if (\Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'offer_duration_hours')) {
+            $offerHours = (int) ($request->input('offer_duration_hours', 24));
+            if ($offerHours < 1 || $offerHours > 168) {
+                $offerHours = 24;
+            }
+            $order->offer_duration_hours = $offerHours;
+            if (\Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'offer_expires_at')) {
+                $order->offer_expires_at = now()->addHours($offerHours);
+            }
         }
         $order->status         = 'new';
         $requestedMethod       = strtolower(trim((string) ($request->payment_method ?: 'credit')));
@@ -1195,6 +1255,141 @@ class ScheduledTripOrderController extends Controller
         return response()->json([
             'status'  => true,
             'message' => 'Scheduled trip order deleted successfully'
+        ], 200);
+    }
+
+    /**
+     * List all shared documents attached to an order (by numeric ID or order_number) with live driver read-receipts.
+     */
+    public function listOrderDocuments(Request $request, $id)
+    {
+        $lookup = ltrim(trim((string) $id), '#');
+        $order = is_numeric($lookup)
+            ? ScheduledTripOrder::with('customer.companyProfile')->find($lookup)
+            : ScheduledTripOrder::with('customer.companyProfile')->where('order_number', $lookup)->first();
+
+        if (!$order) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Scheduled trip order not found',
+            ], 404);
+        }
+
+        $docs = DriverSharedDocumentService::normalizeOrderDocumentsList($order);
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Order documents retrieved successfully',
+            'data'    => $docs,
+        ], 200);
+    }
+
+    /**
+     * Allow Customer (or Admin via API) to send a document or photo to the order's driver(s) at any time during the trip.
+     */
+    public function uploadOrderDocument(Request $request, $id)
+    {
+        $lookup = ltrim(trim((string) $id), '#');
+        $order = is_numeric($lookup)
+            ? ScheduledTripOrder::with(['scheduledTrip.route.originCity', 'scheduledTrip.route.destinationCity', 'pickupCity', 'dropoffCity', 'customer.companyProfile'])->find($lookup)
+            : ScheduledTripOrder::with(['scheduledTrip.route.originCity', 'scheduledTrip.route.destinationCity', 'pickupCity', 'dropoffCity', 'customer.companyProfile'])->where('order_number', $lookup)->first();
+
+        if (!$order) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Scheduled trip order not found',
+            ], 404);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'file'             => 'required|file|max:20480',
+            'title'            => 'nullable|string|max:255',
+            'note'             => 'nullable|string|max:1000',
+            'target_driver_id' => 'nullable|integer|exists:users,id',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Validation error',
+                'errors'  => $validator->errors(),
+            ], 422);
+        }
+
+        $user = $request->user('sanctum') ?? $request->user();
+        $senderRole = ($user && in_array($user->role, ['admin', 'super_admin', 'staff'], true))
+            ? 'admin'
+            : 'customer';
+        $senderName = $user
+            ? (trim(($user->fname ?? '') . ' ' . ($user->lname ?? '')) ?: null)
+            : null;
+
+        $result = DriverSharedDocumentService::appendDocumentToOrder(
+            $order,
+            $request->file('file'),
+            [
+                'title'            => $request->input('title'),
+                'note'             => $request->input('note'),
+                'sender_role'      => $senderRole,
+                'sender_id'        => $user ? $user->id : $order->customer_id,
+                'sender_name'      => $senderName,
+                'target_driver_id' => $request->input('target_driver_id'),
+                'is_required'      => false,
+            ]
+        );
+
+        $allDocs = DriverSharedDocumentService::normalizeOrderDocumentsList($order->fresh());
+
+        return response()->json([
+            'status'                 => true,
+            'message'                => 'Document sent to driver successfully',
+            'document'               => $result['document'],
+            'notified_drivers_count' => $result['notified_drivers_count'],
+            'data'                   => $allDocs,
+        ], 201);
+    }
+
+    /**
+     * Extend the acceptance offer countdown timer for an order with remaining unfilled truck slots.
+     */
+    public function extendOfferWindow(Request $request, $id)
+    {
+        \App\Services\TransportCompanyService::ensureSchema();
+        $lookup = ltrim(trim((string) $id), '#');
+        $order = is_numeric($lookup)
+            ? ScheduledTripOrder::find($lookup)
+            : ScheduledTripOrder::where('order_number', $lookup)->first();
+
+        if (!$order) {
+            return response()->json(['status' => false, 'message' => 'Scheduled trip order not found'], 404);
+        }
+
+        $addHours = (int) $request->input('hours', 12);
+        if (!in_array($addHours, [6, 12, 24, 48], true)) {
+            $addHours = 12;
+        }
+
+        $baseTime = (!empty($order->offer_expires_at) && \Carbon\Carbon::parse($order->offer_expires_at)->isFuture())
+            ? \Carbon\Carbon::parse($order->offer_expires_at)
+            : now();
+        $newExpires = $baseTime->copy()->addHours($addHours);
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'offer_expires_at')) {
+            $order->offer_expires_at = $newExpires;
+        }
+        if (\Illuminate\Support\Facades\Schema::hasColumn('scheduled_trip_orders', 'offer_duration_hours')) {
+            $order->offer_duration_hours = (int) ($order->offer_duration_hours ?: 24) + $addHours;
+        }
+        $order->save();
+
+        $this->attachFleetProgress($order);
+
+        return response()->json([
+            'status'               => true,
+            'message'              => "Offer window extended by {$addHours} hours.",
+            'offer_expires_at'     => $newExpires->toIso8601String(),
+            'offer_remaining_seconds' => max(0, (int) now()->diffInSeconds($newExpires, false)),
+            'data'                 => $order,
         ], 200);
     }
 }
