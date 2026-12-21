@@ -1355,7 +1355,7 @@ html.light-theme .step-counter {
                         <div class="p-3.5 rounded-3 border hs-code-wrap" style="background: rgba(78, 205, 196, 0.05); border-color: rgba(78, 205, 196, 0.25) !important;">
                             <div class="d-flex align-items-center justify-content-between mb-2 flex-wrap gap-2">
                                 <label class="form-label mb-0 fw-bold text-info d-flex align-items-center gap-2">
-                                    <i class="bx bx-barcode-reader fs-5"></i> HS Code (Harmonized Tariff Code) <span class="badge bg-secondary bg-opacity-30 text-slate-300 fs-9 font-normal ms-1">Optional / اختياري</span>
+                                    <i class="bx bx-barcode-reader fs-5"></i> HS Code (Harmonized Tariff Code) <span class="badge bg-secondary bg-opacity-30 text-slate-300 fs-9 font-normal ms-1">Optional</span>
                                 </label>
                             </div>
                             
@@ -2574,12 +2574,12 @@ $(document).ready(function() {
                     html += '<div class="row g-2 mb-3">';
 
                     html += '<div class="col-6 col-md-3"><div class="hs-metric-card">';
-                    html += '<small class="text-slate-400 d-block fs-8 mb-0.5"><i class="bx bx-dollar-circle me-1"></i> Duty Rate (الجمارك)</small>';
+                    html += '<small class="text-slate-400 d-block fs-8 mb-0.5"><i class="bx bx-dollar-circle me-1"></i> Duty Rate</small>';
                     html += '<span class="fs-5 fw-bold text-warning">' + (d.duty_rate || '5.0%') + '</span>';
                     html += '</div></div>';
 
                     html += '<div class="col-6 col-md-3"><div class="hs-metric-card">';
-                    html += '<small class="text-slate-400 d-block fs-8 mb-0.5"><i class="bx bx-receipt me-1"></i> VAT Rate (الضريبة)</small>';
+                    html += '<small class="text-slate-400 d-block fs-8 mb-0.5"><i class="bx bx-receipt me-1"></i> VAT Rate</small>';
                     html += '<span class="fs-5 fw-bold text-info">' + (d.vat_rate || '15.0%') + '</span>';
                     html += '</div></div>';
 
@@ -2598,7 +2598,7 @@ $(document).ready(function() {
                     // Import Restrictions & Compliance
                     if (d.restrictions && d.restrictions.length > 0) {
                         html += '<div class="hs-restrictions-card mb-3">';
-                        html += '<h6 class="fw-bold text-warning mb-2 fs-7 d-flex align-items-center gap-1.5"><i class="bx bx-shield-quarter fs-5"></i> Customs Clearance & Import Restrictions (شروط وتصاريح الاستيراد):</h6>';
+                        html += '<h6 class="fw-bold text-warning mb-2 fs-7 d-flex align-items-center gap-1.5"><i class="bx bx-shield-quarter fs-5"></i> Customs Clearance & Import Restrictions:</h6>';
                         html += '<ul class="mb-0 ps-3 text-slate-200 fs-8">';
                         d.restrictions.forEach(function(r) {
                             var textEn = typeof r === 'object' ? (r.en || '') : r;
@@ -2616,23 +2616,23 @@ $(document).ready(function() {
                         
                         html += '<div class="hs-analysis-card">';
                         html += '<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">';
-                        html += '<h6 class="fw-bold text-white mb-0 fs-7 d-flex align-items-center gap-1.5"><i class="bx bx-analyse text-info fs-5"></i> Advanced Freight & Safety Analysis (محرك تحليل خصائص السلامة والمخاطر):</h6>';
+                        html += '<h6 class="fw-bold text-white mb-0 fs-7 d-flex align-items-center gap-1.5"><i class="bx bx-analyse text-info fs-5"></i> Advanced Freight & Safety Analysis:</h6>';
                         html += '<span class="badge ' + riskBg + ' fw-bold px-2.5 py-1 fs-8">Risk: ' + (a.risk_level || 'LOW') + '</span>';
                         html += '</div>';
 
                         if (a.flags) {
                             html += '<div class="d-flex flex-wrap gap-1.5 mb-2.5">';
-                            if (a.flags.is_fragile) html += '<span class="badge bg-warning bg-opacity-20 text-warning border border-warning border-opacity-30 fs-9"><i class="bx bx-wine me-1"></i>Fragile / قابل للكسر</span>';
-                            if (a.flags.is_hazardous) html += '<span class="badge bg-danger bg-opacity-20 text-danger border border-danger border-opacity-30 fs-9"><i class="bx bx-error-circle me-1"></i>Hazardous / مواد خطرة</span>';
-                            if (a.flags.requires_cold_chain || a.flags.is_temperature_controlled) html += '<span class="badge bg-info bg-opacity-20 text-info border border-info border-opacity-30 fs-9"><i class="bx bx-snowflake me-1"></i>Cold Chain / تبريد</span>';
-                            if (a.flags.is_perishable) html += '<span class="badge bg-success bg-opacity-20 text-success border border-success border-opacity-30 fs-9"><i class="bx bx-food-tag me-1"></i>Perishable Cargo / مواد غذائية</span>';
-                            if (a.flags.is_high_value) html += '<span class="badge bg-primary bg-opacity-20 text-primary border border-primary border-opacity-30 fs-9"><i class="bx bx-diamond me-1"></i>High-Value Cargo / عالية القيمة</span>';
-                            if (a.flags.is_liquid_or_gas) html += '<span class="badge bg-info bg-opacity-20 text-info border border-info border-opacity-30 fs-9"><i class="bx bx-droplet me-1"></i>Liquid or Gas / سوائل و غازات</span>';
+                            if (a.flags.is_fragile) html += '<span class="badge bg-warning bg-opacity-20 text-warning border border-warning border-opacity-30 fs-9"><i class="bx bx-wine me-1"></i>Fragile</span>';
+                            if (a.flags.is_hazardous) html += '<span class="badge bg-danger bg-opacity-20 text-danger border border-danger border-opacity-30 fs-9"><i class="bx bx-error-circle me-1"></i>Hazardous</span>';
+                            if (a.flags.requires_cold_chain || a.flags.is_temperature_controlled) html += '<span class="badge bg-info bg-opacity-20 text-info border border-info border-opacity-30 fs-9"><i class="bx bx-snowflake me-1"></i>Cold Chain</span>';
+                            if (a.flags.is_perishable) html += '<span class="badge bg-success bg-opacity-20 text-success border border-success border-opacity-30 fs-9"><i class="bx bx-food-tag me-1"></i>Perishable Cargo</span>';
+                            if (a.flags.is_high_value) html += '<span class="badge bg-primary bg-opacity-20 text-primary border border-primary border-opacity-30 fs-9"><i class="bx bx-diamond me-1"></i>High-Value Cargo</span>';
+                            if (a.flags.is_liquid_or_gas) html += '<span class="badge bg-info bg-opacity-20 text-info border border-info border-opacity-30 fs-9"><i class="bx bx-droplet me-1"></i>Liquid or Gas</span>';
                             html += '</div>';
                         }
 
                         if (a.handling_instructions && a.handling_instructions.length > 0) {
-                            html += '<div class="text-slate-300 fs-8"><strong class="text-info"><i class="bx bx-box me-1"></i>Transport Recommendations (تعليمات المناولة والنقل):</strong></div>';
+                            html += '<div class="text-slate-300 fs-8"><strong class="text-info"><i class="bx bx-box me-1"></i>Transport Recommendations:</strong></div>';
                             html += '<ul class="mb-0 ps-3 text-slate-300 fs-8 mt-1">';
                             a.handling_instructions.forEach(function(h) {
                                 var textEn = typeof h === 'object' ? (h.en || '') : h;

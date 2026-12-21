@@ -755,7 +755,7 @@ html.light-theme #podDetailsModal .btn-close-white {
         html += '<div class="detail-item"><div class="lbl">Phone</div><div class="val">' + (cust.phone || '—') + '</div></div>';
         if (o.notes && String(o.notes).trim() !== '') {
             var safeNotes = $('<div>').text(String(o.notes)).html();
-            html += '<div class="detail-item" style="grid-column: span 2;"><div class="lbl">Customer Notes &amp; Special Requests (ملاحظات العميل)</div><div class="val text-info" style="white-space: pre-wrap;">' + safeNotes + '</div></div>';
+            html += '<div class="detail-item" style="grid-column: span 2;"><div class="lbl">Customer Notes &amp; Special Requests</div><div class="val text-info" style="white-space: pre-wrap;">' + safeNotes + '</div></div>';
         }
         html += '</div>';
 
@@ -766,7 +766,7 @@ html.light-theme #podDetailsModal .btn-close-white {
         var goodsDesc = o.goods_description || o.shipment_description || '';
         if (String(goodsDesc).trim() !== '') {
             var safeGoodsDesc = $('<div>').text(String(goodsDesc)).html();
-            html += '<div class="detail-item" style="grid-column: span 2;"><div class="lbl">Goods &amp; Packaging Description (وصف البضاعة ومواصفات التغليف)</div><div class="val text-warning" style="white-space: pre-wrap;">' + safeGoodsDesc + '</div></div>';
+            html += '<div class="detail-item" style="grid-column: span 2;"><div class="lbl">Goods &amp; Packaging Description</div><div class="val text-warning" style="white-space: pre-wrap;">' + safeGoodsDesc + '</div></div>';
         }
         html += '<div class="detail-item"><div class="lbl">Packages Count</div><div class="val">' + (o.packages_count || 1) + ' Pcs</div></div>';
         html += '<div class="detail-item"><div class="lbl">Total Weight</div><div class="val">' + (o.weight ? (o.weight + ' Tons') : '—') + '</div></div>';
@@ -937,7 +937,7 @@ html.light-theme #podDetailsModal .btn-close-white {
         // Section 7: Proof of Delivery (POD)
         var pod = o.proof_of_delivery;
         if (pod || o.status === 'delivered') {
-            html += '<div class="detail-sec-title mt-4" style="color:#10B981 !important;"><i class="bx bx-check-shield me-1"></i>Proof of Delivery (POD) — إثبات استلام الشحنة</div>';
+            html += '<div class="detail-sec-title mt-4" style="color:#10B981 !important;"><i class="bx bx-check-shield me-1"></i>Proof of Delivery (POD)</div>';
             if (pod) {
                 html += '<div class="detail-grid-box" style="background:rgba(16,185,129,0.05);border-color:rgba(16,185,129,0.3);">';
                 var delivTime = pod.delivered_at ? pod.delivered_at.substring(0, 19).replace('T', ' ') : (o.updated_at ? o.updated_at.substring(0, 19).replace('T', ' ') : 'Delivered');

@@ -118,49 +118,49 @@
                                 <!-- Multilingual Title & Maintenance Message -->
                                 <ul class="nav nav-tabs border-secondary border-opacity-25 mb-3" role="tablist">
                                     <li class="nav-item" role="presentation">
-                                        <button class="nav-link active py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#maint-lang-ar-{{ $uid }}" type="button" role="tab">العربية</button>
+                                        <button class="nav-link active py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#maint-lang-en-{{ $uid }}" type="button" role="tab">English</button>
                                     </li>
                                     <li class="nav-item" role="presentation">
-                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#maint-lang-en-{{ $uid }}" type="button" role="tab">English</button>
+                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#maint-lang-ar-{{ $uid }}" type="button" role="tab">Arabic</button>
                                     </li>
                                     <li class="nav-item" role="presentation">
-                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#maint-lang-ur-{{ $uid }}" type="button" role="tab">اردو</button>
+                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#maint-lang-ur-{{ $uid }}" type="button" role="tab">Urdu</button>
                                     </li>
                                 </ul>
 
                                 <div class="tab-content mb-3">
-                                    <!-- Arabic -->
-                                    <div class="tab-pane fade show active" id="maint-lang-ar-{{ $uid }}" role="tabpanel">
-                                        <div class="mb-2">
-                                            <label class="form-label small fw-semibold">عنوان الصيانة (AR)</label>
-                                            <input type="text" name="title_ar" dir="rtl" class="form-control rounded-3" value="{{ $item->title_ar ?? 'التطبيق تحت الصيانة حالياً' }}">
-                                        </div>
-                                        <div>
-                                            <label class="form-label small fw-semibold">رسالة الصيانة (AR)</label>
-                                            <textarea name="message_ar" dir="rtl" rows="3" class="form-control rounded-3">{{ $item->message_ar ?? '' }}</textarea>
-                                        </div>
-                                    </div>
-
                                     <!-- English -->
-                                    <div class="tab-pane fade" id="maint-lang-en-{{ $uid }}" role="tabpanel">
+                                    <div class="tab-pane fade show active" id="maint-lang-en-{{ $uid }}" role="tabpanel">
                                         <div class="mb-2">
-                                            <label class="form-label small fw-semibold">Maintenance Title (EN)</label>
+                                            <label class="form-label small fw-semibold">Maintenance Title (English)</label>
                                             <input type="text" name="title_en" class="form-control rounded-3" value="{{ $item->title_en ?? 'Under Scheduled Maintenance' }}">
                                         </div>
                                         <div>
-                                            <label class="form-label small fw-semibold">Maintenance Message (EN)</label>
+                                            <label class="form-label small fw-semibold">Maintenance Message (English)</label>
                                             <textarea name="message_en" rows="3" class="form-control rounded-3">{{ $item->message_en ?? '' }}</textarea>
+                                        </div>
+                                    </div>
+
+                                    <!-- Arabic -->
+                                    <div class="tab-pane fade" id="maint-lang-ar-{{ $uid }}" role="tabpanel">
+                                        <div class="mb-2">
+                                            <label class="form-label small fw-semibold">Maintenance Title (Arabic)</label>
+                                            <input type="text" name="title_ar" dir="rtl" class="form-control rounded-3" value="{{ $item->title_ar ?? 'التطبيق تحت الصيانة حالياً' }}">
+                                        </div>
+                                        <div>
+                                            <label class="form-label small fw-semibold">Maintenance Message (Arabic)</label>
+                                            <textarea name="message_ar" dir="rtl" rows="3" class="form-control rounded-3">{{ $item->message_ar ?? '' }}</textarea>
                                         </div>
                                     </div>
 
                                     <!-- Urdu -->
                                     <div class="tab-pane fade" id="maint-lang-ur-{{ $uid }}" role="tabpanel">
                                         <div class="mb-2">
-                                            <label class="form-label small fw-semibold">مرمت کا عنوان (UR)</label>
+                                            <label class="form-label small fw-semibold">Maintenance Title (Urdu)</label>
                                             <input type="text" name="title_ur" dir="rtl" class="form-control rounded-3" value="{{ $item->title_ur ?? 'ایپ فی الحال مرمت کے تحت ہے' }}">
                                         </div>
                                         <div>
-                                            <label class="form-label small fw-semibold">مرمت کا پیغام (UR)</label>
+                                            <label class="form-label small fw-semibold">Maintenance Message (Urdu)</label>
                                             <textarea name="message_ur" dir="rtl" rows="3" class="form-control rounded-3">{{ $item->message_ur ?? '' }}</textarea>
                                         </div>
                                     </div>

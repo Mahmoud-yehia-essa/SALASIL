@@ -4,7 +4,7 @@
 
 <!--breadcrumb-->
 <div class="page-breadcrumb d-none d-sm-flex align-items-center mb-3">
-    <div class="breadcrumb-title pe-3">تعديل الملف الشخصي</div>
+    <div class="breadcrumb-title pe-3">Edit Profile</div>
 
     <div class="ms-auto">
 
@@ -37,7 +37,7 @@
                     <div class="card-body">
                         <div class="row mb-3">
                             <div class="col-sm-3">
-                                <h6 class="mb-0">الاسم الأول</h6>
+                                <h6 class="mb-0">First Name</h6>
                             </div>
                             <div class="col-sm-9 text-secondary">
                                 <input name="fname" type="text" class="form-control" value="{{$userAdmin->fname}}" />
@@ -46,7 +46,7 @@
 
                         <div class="row mb-3">
                             <div class="col-sm-3">
-                                <h6 class="mb-0">اسم العائلة</h6>
+                                <h6 class="mb-0">Last Name</h6>
                             </div>
                             <div class="col-sm-9 text-secondary">
                                 <input name="lname" type="text" class="form-control" value="{{$userAdmin->lname}}" />
@@ -54,7 +54,7 @@
                         </div>
                         <div class="row mb-3">
                             <div class="col-sm-3">
-                                <h6 class="mb-0">البريد الإلكتروني</h6>
+                                <h6 class="mb-0">Email Address</h6>
                             </div>
                             <div class="col-sm-9 text-secondary">
                                 <input name="email" type="text" class="form-control" value="{{$userAdmin->email}}"   />
@@ -63,7 +63,7 @@
 
                         <div class="row mb-3">
                             <div class="col-sm-3">
-                                <h6 class="mb-0">رقم الهاتف</h6>
+                                <h6 class="mb-0">Phone Number</h6>
                             </div>
                             <div class="col-sm-9 text-secondary">
                                 <input name="phone" type="text" class="form-control" value="{{$userAdmin->phone}}" />
@@ -73,7 +73,7 @@
 
                         <div class="row mb-3">
                             <div class="col-sm-3">
-                                <h6 class="mb-0">العنوان</h6>
+                                <h6 class="mb-0">Address</h6>
                             </div>
                             <div class="col-sm-9 text-secondary">
                                 <input name="address" type="text" class="form-control" value="{{$userAdmin->address}}" />
@@ -87,7 +87,7 @@
 
                         <div class="row mb-3">
                             <div class="col-sm-3">
-                                <h6 class="mb-0">الصورة</h6>
+                                <h6 class="mb-0">Profile Photo</h6>
                             </div>
                             <div class="col-sm-9 text-secondary">
                                 <input name="photo" type="file" id="image" class="form-control" value="{{$userAdmin->email}}"   />
@@ -108,7 +108,7 @@
                         <div class="row">
                             <div class="col-sm-3"></div>
                             <div class="col-sm-9 text-secondary">
-                                <input type="submit" class="btn btn-primary px-4" value="تعديل" />
+                                <input type="submit" class="btn btn-primary px-4" value="Save Changes" />
                             </div>
                         </div>
                     </div>

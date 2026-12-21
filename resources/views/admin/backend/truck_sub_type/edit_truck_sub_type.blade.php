@@ -79,14 +79,14 @@
 
                             <!-- Sub-Type Name (Arabic) -->
                             <div class="col-12 col-md-6">
-                                <label for="name_ar" class="form-label fw-semibold">Sub-Type Name (Arabic) / الاسم بالعربية</label>
+                                <label for="name_ar" class="form-label fw-semibold">Sub-Type Name (Arabic)</label>
                                 <div class="position-relative">
                                     <input type="text" 
                                            name="name_ar" 
                                            id="name_ar" 
                                            class="form-control @error(\x27name_ar\x27) is-invalid @enderror" 
                                            style="padding-left: 48px !important;"
-                                           placeholder="مثال: سطحة، مبردة، حاوية 40 قدم"
+                                           placeholder="Enter Arabic sub-type name"
                                            value="{{ old(\x27name_ar\x27, $subType->name_ar) }}">
                                     <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
                                         <i class="bx bx-font fs-5"></i>
@@ -99,7 +99,7 @@
 
                             <!-- Sub-Type Name (Urdu) -->
                             <div class="col-12 col-md-6">
-                                <label for="name_ur" class="form-label fw-semibold">Sub-Type Name (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                                <label for="name_ur" class="form-label fw-semibold">Sub-Type Name (Urdu) <small class="text-muted fw-normal">(Optional)</small></label>
                                 <div class="position-relative">
                                     <input type="text" 
                                            name="name_ur" 
@@ -107,7 +107,7 @@
                                            dir="rtl"
                                            class="form-control @error('name_ur') is-invalid @enderror" 
                                            style="direction: rtl;"
-                                           placeholder="مثال: فلیٹ بیڈ، ریفر، باکس ٹرک"
+                                           placeholder="Enter Urdu sub-type name (optional)"
                                            value="{{ old('name_ur', $subType->name_ur) }}">
                                     <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
                                         <i class="bx bx-font fs-5"></i>

@@ -559,7 +559,7 @@ html.light-theme .detail-row .d-value {
                     <td>
                         <span class="badge {{ ($t->available_capacity >= 999 || $t->total_capacity >= 999) ? 'bg-success bg-opacity-25 text-success border border-success border-opacity-25' : 'bg-info bg-opacity-25 text-info border border-info border-opacity-25' }}">
                             @if($t->available_capacity >= 999 || $t->total_capacity >= 999)
-                                <i class="bx bx-infinite me-1"></i>Open (مفتوح)
+                                <i class="bx bx-infinite me-1"></i>Open
                             @else
                                 {{ $t->available_capacity }} / {{ $t->total_capacity }} Available
                             @endif
@@ -704,7 +704,7 @@ html.light-theme .detail-row .d-value {
         var isOpenCap = (t.is_unlimited_capacity || t.number_of_trucks <= 0 || t.total_capacity <= 0 || t.available_capacity >= 999 || t.total_capacity >= 999);
         html += dRow('Number of Trucks', isOpenCap ? '<span class="text-success fw-bold"><i class="bx bx-infinite me-1"></i>Open (Customer-defined)</span>' : t.number_of_trucks);
         html += dRow('Total Approx. Weight', t.total_weight_ton);
-        var capStr = isOpenCap ? '<span class="text-success fw-bold"><i class="bx bx-infinite me-1"></i>Open (مفتوح حسب طلب العميل)</span>' : (t.available_capacity + ' / ' + t.total_capacity + ' Available');
+        var capStr = isOpenCap ? '<span class="text-success fw-bold"><i class="bx bx-infinite me-1"></i>Open (Customer-defined)</span>' : (t.available_capacity + ' / ' + t.total_capacity + ' Available');
         html += dRow('Booking Capacity', capStr);
         html += dRow('Customer Price', '<strong class="text-warning">KWD ' + t.price + '</strong>');
         var drvPriceStr = t.driver_price ? ('<strong class="text-info">KWD ' + t.driver_price + '</strong>') : '<span class="text-muted">Same as customer price (KWD ' + t.price + ')</span>';

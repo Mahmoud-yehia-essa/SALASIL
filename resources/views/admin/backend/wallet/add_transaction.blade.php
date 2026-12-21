@@ -189,11 +189,11 @@ html.light-theme .wal-section-title::after {
                 <div class="col-12 col-md-6">
                     <label class="form-label">Transaction Type <span class="text-danger">*</span></label>
                     <select name="type" id="type" class="form-select">
-                        <option value="deposit" {{ old('type') === 'deposit' ? 'selected' : '' }}>Deposit (+) / إيداع</option>
-                        <option value="withdrawal" {{ old('type') === 'withdrawal' ? 'selected' : '' }}>Withdrawal (-) / سحب</option>
-                        <option value="trip_earnings" {{ old('type') === 'trip_earnings' ? 'selected' : '' }}>Trip Earnings (+) / أرباح رحلة</option>
-                        <option value="commission_deduction" {{ old('type') === 'commission_deduction' ? 'selected' : '' }}>Commission Deduction (-) / خصم عمولة</option>
-                        <option value="refund" {{ old('type') === 'refund' ? 'selected' : '' }}>Refund (+) / استرجاع</option>
+                        <option value="deposit" {{ old('type') === 'deposit' ? 'selected' : '' }}>Deposit (+)</option>
+                        <option value="withdrawal" {{ old('type') === 'withdrawal' ? 'selected' : '' }}>Withdrawal (-)</option>
+                        <option value="trip_earnings" {{ old('type') === 'trip_earnings' ? 'selected' : '' }}>Trip Earnings (+)</option>
+                        <option value="commission_deduction" {{ old('type') === 'commission_deduction' ? 'selected' : '' }}>Commission Deduction (-)</option>
+                        <option value="refund" {{ old('type') === 'refund' ? 'selected' : '' }}>Refund (+)</option>
                     </select>
                 </div>
             </div>

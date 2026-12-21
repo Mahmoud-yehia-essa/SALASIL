@@ -358,7 +358,7 @@ html.light-theme .order-sub-card { background: #FFFFFF !important; border-color:
                 {{-- Mandatory Offered Price to Driver Input Field --}}
                 <div class="col-12 col-md-5">
                     <label class="form-label text-warning fw-bold">
-                        <i class="bx bx-money me-1"></i>Offered Price to Driver (KWD) / السعر المعروض للسائق <span class="text-danger">*</span>
+                        <i class="bx bx-money me-1"></i>Offered Price to Driver (KWD) <span class="text-danger">*</span>
                     </label>
                     <div class="input-group">
                         <span class="input-group-text bg-dark border-secondary text-warning fw-bold">KWD</span>
@@ -421,7 +421,7 @@ html.light-theme .order-sub-card { background: #FFFFFF !important; border-color:
                 </div>
 
                 <div class="col-12" id="rejection_reason_wrap" style="{{ $invitation->status === 'rejected' ? '' : 'display:none;' }}">
-                    <label class="form-label">Rejection Reason (سبب الرفض)</label>
+                    <label class="form-label">Rejection Reason</label>
                     <textarea name="rejection_reason" class="form-control" rows="2" placeholder="Specify why driver declined scheduled trip...">{{ $invitation->rejection_reason }}</textarea>
                 </div>
             </div>

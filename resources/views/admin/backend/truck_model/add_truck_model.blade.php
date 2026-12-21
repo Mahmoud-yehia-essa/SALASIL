@@ -84,7 +84,7 @@
                                        id="name_ar" 
                                        class="form-control @error('name_ar') is-invalid @enderror" 
                                        style="padding-left: 48px !important;"
-                                       placeholder="مثال: أكتروس 1845"
+                                       placeholder="Enter Arabic model name"
                                        value="{{ old('name_ar') }}"
                                        required>
                                 <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
@@ -98,7 +98,7 @@
 
                         <!-- Model Name (Urdu) -->
                         <div class="col-12 col-md-6">
-                            <label for="name_ur" class="form-label fw-semibold">Model Name (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                            <label for="name_ur" class="form-label fw-semibold">Model Name (Urdu) <small class="text-muted fw-normal">(Optional)</small></label>
                             <div class="position-relative">
                                 <input type="text" 
                                        name="name_ur" 
@@ -106,7 +106,7 @@
                                        dir="rtl"
                                        class="form-control @error('name_ur') is-invalid @enderror" 
                                        style="direction: rtl;"
-                                       placeholder="مثال: ایکٹروس 1845"
+                                       placeholder="Enter Urdu model name (optional)"
                                        value="{{ old('name_ur') }}">
                                 <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
                                     <i class="bx bx-font fs-5"></i>

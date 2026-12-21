@@ -306,15 +306,15 @@
           <div class="mb-3">
             @if($user->role == 'company_customer')
               <span class="badge px-3 py-2 rounded-pill fw-semibold" style="background: rgba(6, 182, 212, 0.2); color: #38BDF8; border: 1px solid rgba(6, 182, 212, 0.5);">
-                <i class="bx bx-building-house me-1"></i> Corporate Client (شركة)
+                <i class="bx bx-building-house me-1"></i> Corporate Client
               </span>
             @elseif($user->role == 'individual_customer')
               <span class="badge px-3 py-2 rounded-pill fw-semibold" style="background: rgba(59, 130, 246, 0.2); color: #60A5FA; border: 1px solid rgba(59, 130, 246, 0.5);">
-                <i class="bx bx-user me-1"></i> Individual Client (أفراد)
+                <i class="bx bx-user me-1"></i> Individual Client
               </span>
             @elseif($user->role == 'driver')
               <span class="badge px-3 py-2 rounded-pill fw-semibold" style="background: rgba(245, 158, 11, 0.2); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.5);">
-                <i class="bx bx-car me-1"></i> Professional Driver (سائق)
+                <i class="bx bx-car me-1"></i> Professional Driver
               </span>
             @else
               <span class="badge px-3 py-2 rounded-pill fw-semibold" style="background: rgba(244, 63, 94, 0.2); color: #F43F5E; border: 1px solid rgba(244, 63, 94, 0.5);">

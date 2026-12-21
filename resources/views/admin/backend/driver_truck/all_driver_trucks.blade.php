@@ -119,7 +119,7 @@
                 <label for="filter_driver_id" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Filter by Driver</label>
                 <div class="position-relative">
                     <select id="filter_driver_id" class="form-select driver-truck-filter rounded-3">
-                        <option value="">All Drivers (الكل)</option>
+                        <option value="">All Drivers</option>
                         @foreach($drivers as $driver)
                             <option value="{{ $driver->id }}">
                                 {{ $driver->fname }} {{ $driver->lname }} ({{ $driver->phone ?? 'N/A' }})
@@ -134,7 +134,7 @@
                 <label for="filter_truck_type_id" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Filter Main Truck Type</label>
                 <div class="position-relative">
                     <select id="filter_truck_type_id" class="form-select driver-truck-filter rounded-3">
-                        <option value="">All Truck Types (الكل)</option>
+                        <option value="">All Truck Types</option>
                         @foreach($truckTypes as $type)
                             <option value="{{ $type->id }}">
                                 {{ $type->name_en }}
@@ -149,8 +149,8 @@
                 <label for="filter_truck_sub_type_id" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Filter Truck Sub-Type</label>
                 <div class="position-relative">
                     <select id="filter_truck_sub_type_id" class="form-select rounded-3">
-                        <option value="">All Sub-Types (الكل)</option>
-                        <option value="none">General (No Sub-Type / بدون تصنيف فرعي)</option>
+                        <option value="">All Sub-Types</option>
+                        <option value="none">General (No Sub-Type)</option>
                         @foreach($truckSubTypes as $sub)
                             <option value="{{ $sub->id }}" data-parent-type="{{ $sub->truck_type_id }}">
                                 {{ $sub->name_en }}
@@ -166,8 +166,8 @@
                 <div class="position-relative">
                     <select id="filter_is_verified" class="form-select rounded-3">
                         <option value="all">All Verification Statuses</option>
-                        <option value="1">Verified Only (موثقة)</option>
-                        <option value="0">Unverified Only (غير موثقة)</option>
+                        <option value="1">Verified Only</option>
+                        <option value="0">Unverified Only</option>
                     </select>
                 </div>
             </div>
@@ -175,10 +175,10 @@
             <!-- 5. Filter by Plate Country -->
             @if(isset($countries) && count($countries) > 0)
             <div class="col-12 col-sm-6 col-lg-3">
-                <label for="filter_plate_country_id" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Plate Country (دولة اللوحة)</label>
+                <label for="filter_plate_country_id" class="form-label fw-semibold text-slate-300 fs-7 mb-1">Plate Country</label>
                 <div class="position-relative">
                     <select id="filter_plate_country_id" class="form-select rounded-3">
-                        <option value="">All Countries (الكل)</option>
+                        <option value="">All Countries</option>
                         @foreach($countries as $country)
                             <option value="{{ $country->id }}">
                                 {{ $country->code ? strtoupper($country->code) . ' · ' : '' }}{{ $country->name_en }} ({{ $country->name_ar }})
@@ -248,8 +248,8 @@
                     dataType: "json",
                     success: function(data) {
                         $subTypeSelect.empty();
-                        $subTypeSelect.append('<option value="">All Sub-Types (الكل)</option>');
-                        $subTypeSelect.append('<option value="none">General (No Sub-Type / بدون تصنيف فرعي)</option>');
+                        $subTypeSelect.append('<option value="">All Sub-Types</option>');
+                        $subTypeSelect.append('<option value="none">General (No Sub-Type)</option>');
                         if (data && data.length > 0) {
                             $.each(data, function(key, value) {
                                 $subTypeSelect.append('<option value="' + value.id + '">' + value.name_en + '</option>');

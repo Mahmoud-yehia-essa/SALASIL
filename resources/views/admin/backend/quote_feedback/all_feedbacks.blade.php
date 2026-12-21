@@ -28,7 +28,7 @@
 <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center mb-4 pb-2 border-bottom border-secondary border-opacity-25 gap-3">
     <div>
         <h3 class="fw-bold header-title mb-1">
-            <i class="bx bx-message-square-error text-warning me-2"></i>Rate Feedback &amp; Quote Inquiries (ملاحظات العملاء على الأسعار)
+            <i class="bx bx-message-square-error text-warning me-2"></i>Rate Feedback &amp; Quote Inquiries
         </h3>
         <p class="text-slate-400 mb-0" style="font-size: 0.95rem;">
             Track customer responses when they tap &ldquo;Not the right option?&rdquo; on search results to optimize pricing and follow up directly.
@@ -52,7 +52,7 @@
     </div>
     <div class="col-6 col-md-3">
         <div class="card border-0 rounded-4 p-3 shadow-sm" style="background-color: var(--card-bg, #1e293b);">
-            <span class="text-danger small fw-semibold">Price Too High (السعر مرتفع)</span>
+            <span class="text-danger small fw-semibold">Price Too High</span>
             <h3 class="fw-bold text-danger mb-0 mt-1">{{ $counts['expensive'] }}</h3>
         </div>
     </div>

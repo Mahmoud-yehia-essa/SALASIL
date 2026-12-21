@@ -44,7 +44,7 @@ class CompanyDocumentController extends Controller
             'is_active'      => 'nullable|boolean',
             'sort_order'     => 'nullable|integer',
         ], [
-            'name_ar.required' => 'اسم المستند بالعربية مطلوب.',
+            'name_ar.required' => 'Document name in Arabic is required.',
             'name_en.required' => 'Document name in English is required.',
         ]);
 
@@ -61,7 +61,7 @@ class CompanyDocumentController extends Controller
         $doc->save();
 
         $notification = [
-            'message'    => 'تم إضافة متطلب المستند بنجاح',
+            'message'    => 'Document requirement added successfully!',
             'alert-type' => 'success',
         ];
 
@@ -109,7 +109,7 @@ class CompanyDocumentController extends Controller
         $doc->save();
 
         $notification = [
-            'message'    => 'تم تحديث بيانات المستند بنجاح',
+            'message'    => 'Document requirement updated successfully!',
             'alert-type' => 'success',
         ];
 
@@ -132,7 +132,7 @@ class CompanyDocumentController extends Controller
         return response()->json([
             'status'      => true,
             'is_required' => $doc->is_required,
-            'message'     => $doc->is_required ? 'تم تغيير المستند إلى مطلوب' : 'تم تغيير المستند إلى اختياري',
+            'message'     => $doc->is_required ? 'Document marked as Required.' : 'Document marked as Optional.',
         ]);
     }
 
@@ -152,7 +152,7 @@ class CompanyDocumentController extends Controller
         return response()->json([
             'status'    => true,
             'is_active' => $doc->is_active,
-            'message'   => $doc->is_active ? 'تم تفعيل المستند' : 'تم تعطيل المستند',
+            'message'   => $doc->is_active ? 'Document activated.' : 'Document deactivated.',
         ]);
     }
 
@@ -165,7 +165,7 @@ class CompanyDocumentController extends Controller
         $doc->delete();
 
         $notification = [
-            'message'    => 'تم حذف متطلب المستند بنجاح',
+            'message'    => 'Document requirement deleted successfully!',
             'alert-type' => 'success',
         ];
 

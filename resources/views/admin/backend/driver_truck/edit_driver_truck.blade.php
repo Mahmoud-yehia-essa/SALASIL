@@ -96,7 +96,7 @@
                             <!-- Truck Sub-Type (Optional - Dynamic AJAX) -->
                             <div class="col-12 col-md-6">
                                 <label for="truck_sub_type_id" class="form-label fw-semibold">
-                                    Truck Sub-Type <small class="text-muted fw-normal">(Optional / اختياري)</small>
+                                    Truck Sub-Type <small class="text-muted fw-normal">(Optional)</small>
                                 </label>
                                 <div class="position-relative">
                                     <select name="truck_sub_type_id" id="truck_sub_type_id" class="form-select @error('truck_sub_type_id') is-invalid @enderror" style="padding-left: 48px !important;">
@@ -132,7 +132,7 @@
                             <!-- Truck Brand Dropdown -->
                             <div class="col-12 col-md-6">
                                 <label for="truck_brand_id" class="form-label fw-semibold">
-                                    Truck Brand (الماركة) <span class="text-danger">*</span>
+                                    Truck Brand <span class="text-danger">*</span>
                                 </label>
                                 <div class="position-relative">
                                     <select name="truck_brand_id" id="truck_brand_id" class="form-select @error('truck_brand_id') is-invalid @enderror" style="padding-left: 48px !important;" required>
@@ -164,7 +164,7 @@
                             <!-- Truck Model Dropdown (Cascading Dependency) -->
                             <div class="col-12 col-md-6">
                                 <label for="truck_model_id" class="form-label fw-semibold d-flex justify-content-between align-items-center">
-                                    <span>Truck Model (الموديل) <span class="text-danger">*</span></span>
+                                    <span>Truck Model <span class="text-danger">*</span></span>
                                     <span id="model_cascading_badge" class="badge bg-secondary bg-opacity-25 text-slate-300 font-monospace" style="font-size: 0.7rem;">
                                         <i class="bx bx-link-external me-1"></i>Depends on Brand
                                     </span>
@@ -195,7 +195,7 @@
                             <!-- Manufacturing Year Input -->
                             <div class="col-12 col-md-6">
                                 <label for="manufacturing_year" class="form-label fw-semibold">
-                                    Manufacturing Year (سنة الصنع) <span class="text-danger">*</span>
+                                    Manufacturing Year <span class="text-danger">*</span>
                                 </label>
                                 <div class="position-relative">
                                     <input type="number" 
@@ -222,7 +222,7 @@
                             <!-- Axles Count Input -->
                             <div class="col-12 col-md-6">
                                 <label for="axles_count" class="form-label fw-semibold">
-                                    Axle Count / Axle # (عدد المحاور) <span class="text-danger">*</span>
+                                    Axle Count / Axle # <span class="text-danger">*</span>
                                 </label>
                                 <div class="position-relative">
                                     <input type="number" 
@@ -265,7 +265,7 @@
                                            id="plate_number" 
                                            class="form-control @error('plate_number') is-invalid @enderror" 
                                            style="padding-left: 48px !important; font-family: monospace;"
-                                           placeholder="e.g. ABC-1234 / 1234 أ ب ج"
+                                           placeholder="e.g. ABC-1234"
                                            value="{{ old('plate_number', $driverTruck->plate_number) }}">
                                     <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
                                         <i class="bx bx-id-card fs-5"></i>

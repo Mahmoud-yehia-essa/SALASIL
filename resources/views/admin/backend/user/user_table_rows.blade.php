@@ -13,7 +13,7 @@
             <div class="d-flex align-items-center gap-2 flex-wrap">
                 <span class="fw-bold text-white">{{ $user->fname }} {{ $user->lname }}</span>
                 @if($user->is_verified)
-                    <span class="badge bg-info bg-opacity-20 text-info border border-info border-opacity-40 px-2 py-0.5 rounded-pill d-inline-flex align-items-center gap-1" style="font-size: 0.72rem;" title="Officially Verified Account (حساب موثق)">
+                    <span class="badge bg-info bg-opacity-20 text-info border border-info border-opacity-40 px-2 py-0.5 rounded-pill d-inline-flex align-items-center gap-1" style="font-size: 0.72rem;" title="Officially Verified Account">
                         <i class="bx bxs-badge-check text-info fs-6"></i> Verified
                     </span>
                 @endif

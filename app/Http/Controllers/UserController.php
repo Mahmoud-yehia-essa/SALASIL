@@ -430,8 +430,8 @@ $user->save();
                 'type'          => $diffCredit > 0 ? 'deposit' : 'withdrawal',
                 'balance_after' => $newCreditVal,
                 'description'   => $diffCredit > 0 
-                    ? 'Balance recharge from Administration (شحن رصيد من الإدارة)' 
-                    : 'Balance adjustment by Administration (تعديل رصيد من الإدارة)',
+                    ? 'Balance recharge from Administration' 
+                    : 'Balance adjustment by Administration',
             ]);
         }
 
@@ -681,8 +681,8 @@ $user->save();
                     'type'          => $diffCredit > 0 ? 'deposit' : 'withdrawal',
                     'balance_after' => (float) $user->credit,
                     'description'   => $diffCredit > 0 
-                        ? 'Balance recharge from Administration (شحن رصيد من الإدارة)' 
-                        : 'Balance adjustment by Administration (تعديل رصيد من الإدارة)',
+                        ? 'Balance recharge from Administration' 
+                        : 'Balance adjustment by Administration',
                 ]);
             }
         }

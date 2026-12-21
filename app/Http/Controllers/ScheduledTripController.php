@@ -132,15 +132,15 @@ class ScheduledTripController extends Controller
             'notes_ur'           => 'nullable|string',
             'required_documents' => 'nullable|array',
         ], [
-            'route_id.required'           => 'Please select a Route (يرجى اختيار مسار الرحلة).',
-            'route_id.exists'             => 'Selected route is invalid (مسار الرحلة المختار غير موجود).',
-            'truck_type_id.required'      => 'Please select a Truck Type (يرجى اختيار نوع الشاحنة).',
-            'truck_type_id.exists'        => 'Selected truck type is invalid (نوع الشاحنة المختار غير صحيح).',
-            'number_of_trucks.integer'    => 'Number of trucks must be a whole number (عدد الشاحنات يجب أن يكون رقماً صحيحاً).',
-            'number_of_trucks.min'        => 'Number of trucks cannot be negative (عدد الشاحنات لا يمكن أن يكون سالباً).',
-            'price.required'              => 'Trip price is required (سعر الرحلة مطلوب).',
-            'price.numeric'               => 'Price must be a valid number (سعر الرحلة يجب أن يكون رقماً).',
-            'status.required'             => 'Status is required (حالة الرحلة مطلوبة).',
+            'route_id.required'           => 'Please select a Route.',
+            'route_id.exists'             => 'Selected route is invalid.',
+            'truck_type_id.required'      => 'Please select a Truck Type.',
+            'truck_type_id.exists'        => 'Selected truck type is invalid.',
+            'number_of_trucks.integer'    => 'Number of trucks must be a whole number.',
+            'number_of_trucks.min'        => 'Number of trucks cannot be negative.',
+            'price.required'              => 'Trip price is required.',
+            'price.numeric'               => 'Price must be a valid number.',
+            'status.required'             => 'Status is required.',
         ]);
 
         $docs = $request->filled('required_documents') ? array_values(array_filter($request->required_documents)) : null;
@@ -271,15 +271,15 @@ class ScheduledTripController extends Controller
             'notes_ur'           => 'nullable|string',
             'required_documents' => 'nullable|array',
         ], [
-            'route_id.required'           => 'Please select a Route (يرجى اختيار مسار الرحلة).',
-            'route_id.exists'             => 'Selected route is invalid (مسار الرحلة المختار غير موجود).',
-            'truck_type_id.required'      => 'Please select a Truck Type (يرجى اختيار نوع الشاحنة).',
-            'truck_type_id.exists'        => 'Selected truck type is invalid (نوع الشاحنة المختار غير صحيح).',
-            'number_of_trucks.integer'    => 'Number of trucks must be a whole number (عدد الشاحنات يجب أن يكون رقماً صحيحاً).',
-            'number_of_trucks.min'        => 'Number of trucks cannot be negative (عدد الشاحنات لا يمكن أن يكون سالباً).',
-            'price.required'              => 'Trip price is required (سعر الرحلة مطلوب).',
-            'price.numeric'               => 'Price must be a valid number (سعر الرحلة يجب أن يكون رقماً).',
-            'status.required'             => 'Status is required (حالة الرحلة مطلوبة).',
+            'route_id.required'           => 'Please select a Route.',
+            'route_id.exists'             => 'Selected route is invalid.',
+            'truck_type_id.required'      => 'Please select a Truck Type.',
+            'truck_type_id.exists'        => 'Selected truck type is invalid.',
+            'number_of_trucks.integer'    => 'Number of trucks must be a whole number.',
+            'number_of_trucks.min'        => 'Number of trucks cannot be negative.',
+            'price.required'              => 'Trip price is required.',
+            'price.numeric'               => 'Price must be a valid number.',
+            'status.required'             => 'Status is required.',
         ]);
 
         $docs = $request->filled('required_documents') ? array_values(array_filter($request->required_documents)) : null;

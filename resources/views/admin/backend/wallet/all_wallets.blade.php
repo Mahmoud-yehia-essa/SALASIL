@@ -393,7 +393,7 @@ html.light-theme .wal-tab-btn.active {
             id="tabBtnWithdrawals"
             onclick="switchWalletTab('withdrawals')">
         <i class="bx bx-money-withdraw fs-5"></i>
-        <span>Driver Withdrawal Requests (طلبات السحب)</span>
+        <span>Driver Withdrawal Requests</span>
         @if(($pendingWithdrawalsCount ?? 0) > 0)
             <span class="badge rounded-pill bg-warning text-dark fw-bold">{{ $pendingWithdrawalsCount }}</span>
         @endif
@@ -404,7 +404,7 @@ html.light-theme .wal-tab-btn.active {
 <div id="panelWithdrawals" style="{{ $activeWalletTab === 'withdrawals' ? '' : 'display:none;' }}">
     <div class="mb-2 d-flex align-items-center justify-content-between flex-wrap gap-2">
         <h5 class="fw-bold text-white mb-0">
-            <i class="bx bx-money-withdraw me-2 text-warning"></i>Driver Bank Withdrawal Requests (طلبات السحب البنكي للسائقين)
+            <i class="bx bx-money-withdraw me-2 text-warning"></i>Driver Bank Withdrawal Requests
         </h5>
         <span class="text-muted small">
             Pending: <strong class="text-warning">{{ $pendingWithdrawalsCount ?? 0 }}</strong> · Total: <strong>{{ count($withdrawalRequests ?? []) }}</strong>
@@ -421,7 +421,7 @@ html.light-theme .wal-tab-btn.active {
                         <th>Bank & IBAN</th>
                         <th>Account Holder</th>
                         <th>Status</th>
-                        <th>Payment Proof (إثبات الدفع)</th>
+                        <th>Payment Proof</th>
                         <th>Date</th>
                         <th class="text-end">Actions</th>
                     </tr>
@@ -747,7 +747,7 @@ html.light-theme .wal-tab-btn.active {
             <div class="modal-content">
                 <div class="modal-header">
                     <h5 class="modal-title fw-bold text-white mb-0">
-                        <i class="bx bx-check-circle text-success me-2"></i>Confirm Bank Transfer & Attach Proof (تأكيد التحويل وإرفاق الإثبات)
+                        <i class="bx bx-check-circle text-success me-2"></i>Confirm Bank Transfer & Attach Proof
                     </h5>
                     <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
@@ -759,7 +759,7 @@ html.light-theme .wal-tab-btn.active {
                     </div>
                     <div class="mb-3">
                         <label class="form-label small fw-bold text-warning">
-                            <i class="bx bx-paperclip me-1"></i>Payment Proof Document (Required / إرفاق مستند إثبات التحويل - إجباري) <span class="text-danger">*</span>
+                            <i class="bx bx-paperclip me-1"></i>Payment Proof Document (Required) <span class="text-danger">*</span>
                         </label>
                         <input type="file"
                                name="proof_file"
@@ -770,11 +770,11 @@ html.light-theme .wal-tab-btn.active {
                         <small class="text-muted d-block mt-1">Allowed: JPG, PNG, WEBP, or PDF (Max 10MB). This receipt will be visible to the driver.</small>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label small fw-semibold">Bank Transfer Reference (optional / رقم مرجع التحويل اختياري)</label>
+                        <label class="form-label small fw-semibold">Bank Transfer Reference (Optional)</label>
                         <input type="text" name="transfer_ref" class="form-control" placeholder="e.g. TRX-987654321">
                     </div>
                     <div>
-                        <label class="form-label small fw-semibold">Transfer Note (optional / ملاحظة للسائق اختيارية)</label>
+                        <label class="form-label small fw-semibold">Transfer Note (Optional)</label>
                         <input type="text" name="admin_note" class="form-control" placeholder="e.g. Deposited via local bank transfer">
                     </div>
                 </div>
@@ -797,13 +797,13 @@ html.light-theme .wal-tab-btn.active {
             <div class="modal-content">
                 <div class="modal-header">
                     <h5 class="modal-title fw-bold text-white mb-0">
-                        <i class="bx bx-undo text-danger me-2"></i>Reject & Refund Withdrawal (رفض وإرجاع الرصيد)
+                        <i class="bx bx-undo text-danger me-2"></i>Reject & Refund Withdrawal
                     </h5>
                     <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
                     <p class="mb-3">Reject request <strong class="text-info" id="rejectWdrRef"></strong> and automatically refund <strong class="text-warning" id="rejectWdrAmount"></strong> back to the driver's wallet?</p>
-                    <label class="form-label small fw-semibold">Rejection Reason (optional / سبب الرفض)</label>
+                    <label class="form-label small fw-semibold">Rejection Reason (Optional)</label>
                     <input type="text" name="reason" class="form-control" placeholder="e.g. Invalid IBAN number">
                 </div>
                 <div class="modal-footer">

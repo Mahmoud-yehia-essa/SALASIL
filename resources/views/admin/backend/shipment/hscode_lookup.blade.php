@@ -254,10 +254,10 @@
                 <div class="d-flex align-items-center gap-2 flex-wrap">
                     <span class="text-slate-400 fs-7 me-2 fw-semibold">Quick Freight Presets:</span>
                     <button type="button" class="badge preset-badge px-3 py-2 rounded-pill font-monospace border-0" onclick="quickSearch('7009')">
-                        <i class="bx bx-window me-1"></i>7009 (Glass Mirrors / مرايا زجاجية)
+                        <i class="bx bx-window me-1"></i>7009 (Glass Mirrors)
                     </button>
                     <button type="button" class="badge preset-badge px-3 py-2 rounded-pill font-monospace border-0" onclick="quickSearch('6911')">
-                        <i class="bx bx-dish me-1"></i>6911 (Porcelain / أواني خزفية)
+                        <i class="bx bx-dish me-1"></i>6911 (Porcelain)
                     </button>
                     <button type="button" class="badge preset-badge px-3 py-2 rounded-pill font-monospace border-0" onclick="quickSearch('8704.21')">
                         <i class="bx bx-truck me-1"></i>8704.21 (Heavy Freight Trucks)
@@ -310,9 +310,7 @@
                         <h3 class="fw-bold text-white mb-2" id="res_description_en">
                             Motor vehicles for the transport of goods
                         </h3>
-                        <h5 class="fw-bold text-info mb-0" style="font-family: system-ui, sans-serif;" id="res_description_ar">
-                            مركبات نارية لنقل البضائع والمعدات الثقيلة
-                        </h5>
+                        <h5 class="fw-bold text-info mb-0 d-none" style="font-family: system-ui, sans-serif;" id="res_description_ar"></h5>
                     </div>
 
                     <div class="col-12 col-md-4 text-md-end">
@@ -326,7 +324,7 @@
                 <div class="row g-3 mb-4">
                     <div class="col-12 col-sm-6 col-lg-3">
                         <div class="info-tile">
-                            <div class="text-slate-400 fs-7 mb-1"><i class="bx bx-dollar-circle me-1"></i> Customs Duty Rate (الجمارك)</div>
+                            <div class="text-slate-400 fs-7 mb-1"><i class="bx bx-dollar-circle me-1"></i> Customs Duty Rate</div>
                             <div class="fs-3 fw-bold text-warning" id="res_duty_rate">5.0%</div>
                             <small class="text-slate-400 fs-8">Standard GCC Unified Tariff</small>
                         </div>
@@ -361,7 +359,7 @@
                 <div class="info-tile p-4 mb-4">
                     <h6 class="fw-bold text-white mb-3 d-flex align-items-center gap-2">
                         <i class="bx bx-shield-quarter text-warning fs-4"></i>
-                        <span>Customs Clearance & Import Restrictions (شروط وإجراءات الاستيراد)</span>
+                        <span>Customs Clearance & Import Restrictions</span>
                     </h6>
                     <ul class="list-group list-group-flush bg-transparent" id="res_restrictions_list">
                         <!-- Dynamic LI List -->
@@ -373,7 +371,7 @@
                     <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
                         <h6 class="fw-bold text-white mb-0 d-flex align-items-center gap-2">
                             <i class="bx bx-analyse text-info fs-4"></i>
-                            <span>Advanced Freight & Safety Analysis (محرك تحليل خصائص السلامة والمخاطر)</span>
+                            <span>Advanced Freight & Safety Analysis</span>
                         </h6>
                         <span id="res_risk_badge" class="badge px-3 py-1.5 rounded-pill font-monospace fs-7">
                             Risk Assessment: LOW
@@ -382,7 +380,7 @@
 
                     <!-- Flags Badges Grid -->
                     <div class="mb-4">
-                        <div class="text-slate-400 fs-7 mb-2 fw-semibold">Extracted Freight Safety Attributes (خصائص البضاعة الكاشفة):</div>
+                        <div class="text-slate-400 fs-7 mb-2 fw-semibold">Extracted Freight Safety Attributes:</div>
                         <div class="d-flex align-items-center gap-2 flex-wrap" id="res_flags_container">
                             <!-- Dynamic Flags Badges -->
                         </div>
@@ -390,7 +388,7 @@
 
                     <!-- Handling & Packaging Instructions -->
                     <div>
-                        <div class="text-slate-400 fs-7 mb-2 fw-semibold"><i class="bx bx-box me-1"></i> Recommended Handling & Transport Instructions (تعليمات المناولة والتغليف الموصى بها):</div>
+                        <div class="text-slate-400 fs-7 mb-2 fw-semibold"><i class="bx bx-box me-1"></i> Recommended Handling & Transport Instructions:</div>
                         <ul class="list-group list-group-flush bg-transparent" id="res_handling_list">
                             <!-- Dynamic Handling Instructions -->
                         </ul>
@@ -527,12 +525,12 @@
             $flagsContainer.empty();
 
             var flagConfigs = [
-                { key: 'is_hazardous', icon: 'bx-error-circle', label: 'Hazardous (خطرة)', badge: 'border-danger text-danger bg-danger bg-opacity-10' },
-                { key: 'is_fragile', icon: 'bx-wine', label: 'Fragile (قابلة للكسر)', badge: 'border-warning text-warning bg-warning bg-opacity-10' },
-                { key: 'is_perishable', icon: 'bx-food-tag', label: 'Perishable Cargo (طعام/قابل للتلف)', badge: 'border-success text-success bg-success bg-opacity-10' },
-                { key: 'requires_cold_chain', icon: 'bx-snowflake', label: 'Cold Chain Required (تتطلب تبريد)', badge: 'border-info text-info bg-info bg-opacity-10' },
-                { key: 'is_high_value', icon: 'bx-diamond', label: 'High-Value Cargo (عالية القيمة)', badge: 'border-primary text-primary bg-primary bg-opacity-10' },
-                { key: 'is_liquid_or_gas', icon: 'bx-droplet', label: 'Liquid or Gas (سوائل/غازات)', badge: 'border-info text-info bg-info bg-opacity-10' },
+                { key: 'is_hazardous', icon: 'bx-error-circle', label: 'Hazardous', badge: 'border-danger text-danger bg-danger bg-opacity-10' },
+                { key: 'is_fragile', icon: 'bx-wine', label: 'Fragile', badge: 'border-warning text-warning bg-warning bg-opacity-10' },
+                { key: 'is_perishable', icon: 'bx-food-tag', label: 'Perishable Cargo', badge: 'border-success text-success bg-success bg-opacity-10' },
+                { key: 'requires_cold_chain', icon: 'bx-snowflake', label: 'Cold Chain Required', badge: 'border-info text-info bg-info bg-opacity-10' },
+                { key: 'is_high_value', icon: 'bx-diamond', label: 'High-Value Cargo', badge: 'border-primary text-primary bg-primary bg-opacity-10' },
+                { key: 'is_liquid_or_gas', icon: 'bx-droplet', label: 'Liquid or Gas', badge: 'border-info text-info bg-info bg-opacity-10' },
             ];
 
             var activeCount = 0;
@@ -550,7 +548,7 @@
             if (activeCount === 0) {
                 $flagsContainer.append(`
                     <span class="badge border border-secondary text-slate-300 px-3 py-1.5 rounded-pill fw-semibold font-monospace fs-7" style="white-space:normal; text-align:start; word-break:break-word; max-width:100%;">
-                        <i class="bx bx-check-circle me-1 text-success flex-shrink-0"></i> <span>Standard Non-Hazardous Cargo (بضائع عادية قياسية)</span>
+                        <i class="bx bx-check-circle me-1 text-success flex-shrink-0"></i> <span>Standard Non-Hazardous Cargo</span>
                     </span>
                 `);
             }

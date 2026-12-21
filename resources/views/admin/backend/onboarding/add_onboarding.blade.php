@@ -36,7 +36,7 @@
                     <!-- Titles Section (English & Arabic) -->
                     <div class="mb-4">
                         <h6 class="text-info fw-bold text-uppercase fs-7 mb-3" style="letter-spacing: 0.5px;">
-                            <i class="bx bx-heading me-1"></i> Slide Titles (العنوان)
+                            <i class="bx bx-heading me-1"></i> Slide Titles
                         </h6>
                         <div class="row g-3">
                             <!-- English Title -->
@@ -62,7 +62,7 @@
 
                             <!-- Arabic Title -->
                             <div class="col-12 col-md-6">
-                                <label for="title_ar" class="form-label fw-semibold">Title (Arabic - العنوان بالعربي)</label>
+                                <label for="title_ar" class="form-label fw-semibold">Title (Arabic)</label>
                                 <div class="position-relative">
                                     <input type="text" 
                                            name="title_ar" 
@@ -70,7 +70,7 @@
                                            dir="rtl"
                                            class="form-control @error('title_ar') is-invalid @enderror" 
                                            style="padding-right: 48px !important;"
-                                           placeholder="مثال: نقل موثوق وسريع لجميع شحناتك"
+                                           placeholder="Enter Arabic slide title"
                                            value="{{ old('title_ar') }}">
                                     <span class="position-absolute text-info" style="right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
                                         <i class="bx bx-text fs-5"></i>
@@ -83,7 +83,7 @@
 
                             <!-- Urdu Title -->
                             <div class="col-12">
-                                <label for="title_ur" class="form-label fw-semibold">Title (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                                <label for="title_ur" class="form-label fw-semibold">Title (Urdu) <small class="text-muted fw-normal">(Optional)</small></label>
                                 <div class="position-relative">
                                     <input type="text" 
                                            name="title_ur" 
@@ -91,7 +91,7 @@
                                            dir="rtl"
                                            class="form-control @error('title_ur') is-invalid @enderror" 
                                            style="padding-right: 48px !important;"
-                                           placeholder="مثال: تیز اور قابل اعتماد مال برداری"
+                                           placeholder="Enter Urdu slide title (optional)"
                                            value="{{ old('title_ur') }}">
                                     <span class="position-absolute text-info" style="right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; z-index: 5;">
                                         <i class="bx bx-text fs-5"></i>
@@ -109,7 +109,7 @@
                     <!-- Descriptions Section (English & Arabic) -->
                     <div class="mb-4">
                         <h6 class="text-info fw-bold text-uppercase fs-7 mb-3" style="letter-spacing: 0.5px;">
-                            <i class="bx bx-detail me-1"></i> Slide Description & Text (الوصف / تفاصيل الشريحة)
+                            <i class="bx bx-detail me-1"></i> Slide Description & Text
                         </h6>
                         <div class="row g-3">
                             <!-- English Description -->
@@ -127,13 +127,13 @@
 
                             <!-- Arabic Description -->
                             <div class="col-12 col-md-6">
-                                <label for="description_ar" class="form-label fw-semibold">Description (Arabic - الوصف بالعربي)</label>
+                                <label for="description_ar" class="form-label fw-semibold">Description (Arabic)</label>
                                 <textarea name="description_ar" 
                                           id="description_ar" 
                                           dir="rtl"
                                           rows="4"
                                           class="form-control @error('description_ar') is-invalid @enderror"
-                                          placeholder="اكتب شرحاً واضحاً وموجزاً لهذه الشريحة...">{{ old('description_ar') }}</textarea>
+                                          placeholder="Enter Arabic slide description...">{{ old('description_ar') }}</textarea>
                                 @error('description_ar')
                                     <div class="invalid-feedback d-block">{{ $message }}</div>
                                 @enderror
@@ -141,13 +141,13 @@
 
                             <!-- Urdu Description -->
                             <div class="col-12">
-                                <label for="description_ur" class="form-label fw-semibold">Description (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                                <label for="description_ur" class="form-label fw-semibold">Description (Urdu) <small class="text-muted fw-normal">(Optional)</small></label>
                                 <textarea name="description_ur" 
                                           id="description_ur" 
                                           dir="rtl"
                                           rows="4"
                                           class="form-control @error('description_ur') is-invalid @enderror"
-                                          placeholder="اس سلائیڈ کے لیے واضح اور مختصر تفصیل لکھیں...">{{ old('description_ur') }}</textarea>
+                                          placeholder="Enter Urdu slide description (optional)...">{{ old('description_ur') }}</textarea>
                                 @error('description_ur')
                                     <div class="invalid-feedback d-block">{{ $message }}</div>
                                 @enderror
@@ -165,11 +165,11 @@
                         <div class="row g-3">
                             <!-- Target Application -->
                             <div class="col-12 col-md-4">
-                                <label for="app_type" class="form-label fw-semibold">Target App (التطبيق المستهدف) <span class="text-danger">*</span></label>
+                                <label for="app_type" class="form-label fw-semibold">Target App <span class="text-danger">*</span></label>
                                 <select name="app_type" id="app_type" class="form-select @error('app_type') is-invalid @enderror" required>
-                                    <option value="customer" {{ old('app_type', 'customer') == 'customer' ? 'selected' : '' }}>📱 Customer App (تطبيق العميل)</option>
-                                    <option value="driver" {{ old('app_type') == 'driver' ? 'selected' : '' }}>🚛 Driver App (تطبيق السائق)</option>
-                                    <option value="both" {{ old('app_type') == 'both' ? 'selected' : '' }}>🔄 Both Apps (كلا التطبيقين)</option>
+                                    <option value="customer" {{ old('app_type', 'customer') == 'customer' ? 'selected' : '' }}>Customer App</option>
+                                    <option value="driver" {{ old('app_type') == 'driver' ? 'selected' : '' }}>Driver App</option>
+                                    <option value="both" {{ old('app_type') == 'both' ? 'selected' : '' }}>Both Apps</option>
                                 </select>
                                 <small class="text-slate-400 d-block mt-1">Choose which mobile app displays this slide.</small>
                                 @error('app_type')
@@ -179,7 +179,7 @@
 
                             <!-- Sort Order -->
                             <div class="col-12 col-md-4">
-                                <label for="sort_order" class="form-label fw-semibold">Sequence Order (ترتيب الظهور) <span class="text-danger">*</span></label>
+                                <label for="sort_order" class="form-label fw-semibold">Sequence Order <span class="text-danger">*</span></label>
                                 <div class="position-relative">
                                     <input type="number" 
                                            name="sort_order" 
@@ -203,8 +203,8 @@
                             <div class="col-12 col-md-4">
                                 <label for="status" class="form-label fw-semibold">Status <span class="text-danger">*</span></label>
                                 <select name="status" id="status" class="form-select @error('status') is-invalid @enderror" required>
-                                    <option value="active" {{ old('status', 'active') == 'active' ? 'selected' : '' }}>Active (مفعل للظهور)</option>
-                                    <option value="inactive" {{ old('status') == 'inactive' ? 'selected' : '' }}>Inactive (معطل)</option>
+                                    <option value="active" {{ old('status', 'active') == 'active' ? 'selected' : '' }}>Active</option>
+                                    <option value="inactive" {{ old('status') == 'inactive' ? 'selected' : '' }}>Inactive</option>
                                 </select>
                                 <small class="text-slate-400 d-block mt-1">Active slides will be shown to users.</small>
                             </div>
@@ -216,7 +216,7 @@
                     <!-- Image Upload Section -->
                     <div class="mb-4">
                         <h6 class="text-info fw-bold text-uppercase fs-7 mb-3" style="letter-spacing: 0.5px;">
-                            <i class="bx bx-image me-1"></i> Slide Illustration / Graphic (صورة الشريحة)
+                            <i class="bx bx-image me-1"></i> Slide Illustration / Graphic
                         </h6>
                         <div class="row align-items-center g-3">
                             <div class="col-12 col-md-8">

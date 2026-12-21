@@ -1349,7 +1349,7 @@ html.light-theme .doc-preview-box .file-name-text {
                 <div class="truck-spec-highlight-card mb-4" id="truckSpecHighlightCard">
                     <div class="spec-header" id="specHighlightTitle">
                         <i class="bx bx-info-circle fs-5 me-1 text-info"></i>
-                        <span>Trailer (جَرَّار) Specifications</span>
+                        <span>Trailer Specifications</span>
                     </div>
                     <div class="spec-desc" id="specHighlightDesc">
                         Heavy duty articulated trailer for large scale commercial shipments. Dimensions: 13.6m × 2.50m. Capacity: Up to 30 Tons.
@@ -1715,13 +1715,13 @@ html.light-theme .doc-preview-box .file-name-text {
         </div>
 
         {{-- ══════════════════════════════════════════════════════
-             STEP 7: REQUIRED DOCUMENTS (المستندات المطلوبة للرحلة)
+             STEP 7: REQUIRED DOCUMENTS
         ══════════════════════════════════════════════════════ --}}
         <div class="wz-step-panel" id="step7">
             <div class="wz-card-header">
                 <div class="step-icon"><i class="bx bx-file"></i></div>
                 <div>
-                    <h4>Step 7: Required Documents (المستندات المطلوبة)</h4>
+                    <h4>Step 7: Required Documents</h4>
                     <p>Upload official shipment documents required for this scheduled trip route and truck.</p>
                 </div>
                 <div class="ms-auto"><span class="step-counter">Step 7 of 9</span></div>
@@ -2489,13 +2489,11 @@ $(document).ready(function() {
         var key = (nameEn || '').toLowerCase().trim();
         var spec = TRUCK_SPECS_DATA[key];
         var displayNameEn = spec ? spec.name : (nameEn || 'Truck');
-        var displayNameAr = spec ? spec.arabicName : (nameAr || '');
-        var arSuffix = displayNameAr ? ' (' + displayNameAr + ')' : '';
         var dimensions = spec ? spec.dimensions : '13.6m × 2.50m';
         var capacity = spec ? spec.capacity : 'Standard capacity';
         var description = spec ? spec.description : 'Commercial heavy transport vehicle';
 
-        $('#specHighlightTitle span').text(displayNameEn + arSuffix + ' Specifications');
+        $('#specHighlightTitle span').text(displayNameEn + ' Specifications');
         $('#specHighlightDesc').text(description + '. Dimensions: ' + dimensions + '. Capacity: ' + capacity + '.');
     }
 

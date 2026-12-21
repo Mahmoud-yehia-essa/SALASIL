@@ -503,7 +503,7 @@ html.light-theme #rejectionModal .bg-dark {
                                            class="btn-action btn-wa" 
                                            data-bs-toggle="tooltip" 
                                            data-bs-placement="top" 
-                                           title="Send via WhatsApp (إرسال عبر الواتساب)"
+                                           title="Send via WhatsApp"
                                            style="color: #25D366; border-color: rgba(37,211,102,0.3);">
                                             <i class="bx bxl-whatsapp fs-5"></i>
                                         </a>

@@ -434,7 +434,7 @@ html.light-theme .order-sub-card .border-top { border-top-color: #E2E8F0 !import
 
             <div class="row g-4 mb-4">
                 <div class="col-12 col-md-7">
-                    <label class="form-label">Scheduled Trip Order / طلب الرحلة المجدولة <span class="text-danger">*</span></label>
+                    <label class="form-label">Scheduled Trip Order <span class="text-danger">*</span></label>
                     <select name="scheduled_trip_order_id" id="scheduled_trip_order_id" class="form-select" required>
                         <option value="">-- Select a Scheduled Trip Order (from Scheduled Trip Orders) --</option>
                         @foreach($orders as $o)
@@ -460,7 +460,7 @@ html.light-theme .order-sub-card .border-top { border-top-color: #E2E8F0 !import
                 {{-- Mandatory Offered Price to Driver Input Field --}}
                 <div class="col-12 col-md-5">
                     <label class="form-label text-warning fw-bold">
-                        <i class="bx bx-money me-1"></i>Offered Price to Driver (KWD) / السعر المعروض للسائق <span class="text-danger">*</span>
+                        <i class="bx bx-money me-1"></i>Offered Price to Driver (KWD) <span class="text-danger">*</span>
                     </label>
                     <div class="input-group">
                         <span class="input-group-text bg-dark border-secondary text-warning fw-bold">KWD</span>

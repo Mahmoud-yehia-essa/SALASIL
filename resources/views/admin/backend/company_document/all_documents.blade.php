@@ -44,16 +44,16 @@
 <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center mb-4 pb-2 border-bottom border-secondary border-opacity-25 gap-3">
     <div>
         <h3 class="fw-bold header-title mb-1">
-            <i class="bx bx-file-blank text-primary me-2"></i>مستندات الشركات المطلوبة (Company Documents)
+            <i class="bx bx-file-blank text-primary me-2"></i>Required Company Documents
         </h3>
         <p class="text-slate-400 mb-0" style="font-size: 0.95rem;">
-            تحديد وإدارة المستندات المطلوبة لحسابات الشركات في التطبيق وتحديد كون المستند مطلوباً (Required) أو اختيارياً (Optional).
+            Configure and manage required or optional documents for company accounts in the mobile app.
         </p>
     </div>
     <div>
         <a href="{{ route('add.company.document') }}" class="btn btn-primary rounded-3 px-3 py-2 fw-semibold d-inline-flex align-items-center gap-2">
             <i class="bx bx-plus-circle fs-5"></i>
-            <span>إضافة مستند جديد</span>
+            <span>Add New Document</span>
         </a>
     </div>
 </div>
@@ -63,10 +63,10 @@
     <div class="card-header bg-transparent border-bottom border-secondary border-opacity-25 py-3 px-4 d-flex justify-content-between align-items-center">
         <h5 class="card-title mb-0 fw-bold d-flex align-items-center gap-2">
             <i class="bx bx-list-check text-primary fs-4"></i>
-            <span>قائمة المستندات المطلوبة</span>
+            <span>Required Documents List</span>
         </h5>
         <span class="badge bg-primary bg-opacity-20 text-primary border border-primary border-opacity-25 px-3 py-1 fw-semibold fs-6">
-            الإجمالي: {{ count($documents) }}
+            Total: {{ count($documents) }}
         </span>
     </div>
 
@@ -76,13 +76,13 @@
                 <thead class="bg-dark bg-opacity-50 text-slate-300">
                     <tr>
                         <th class="ps-4" style="width: 60px;">#</th>
-                        <th>اسم المستند (العربية)</th>
-                        <th>اسم المستند (English)</th>
-                        <th>الوصف</th>
-                        <th class="text-center">نوع الطلب (Required / Optional)</th>
-                        <th class="text-center">الحالة</th>
-                        <th class="text-center">الملفات المرفوعة</th>
-                        <th class="text-center pe-4" style="width: 140px;">العمليات</th>
+                        <th>Document Name (English)</th>
+                        <th>Document Name (Arabic)</th>
+                        <th>Description</th>
+                        <th class="text-center">Requirement Type</th>
+                        <th class="text-center">Status</th>
+                        <th class="text-center">Uploaded Files</th>
+                        <th class="text-center pe-4" style="width: 140px;">Actions</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -90,41 +90,41 @@
                     <tr>
                         <td class="ps-4 fw-bold text-muted">{{ $key + 1 }}</td>
                         <td>
-                            <div class="fw-bold fs-6">{{ $item->name_ar }}</div>
+                            <div class="fw-semibold text-info">{{ $item->name_en }}</div>
+                        </td>
+                        <td>
+                            <div class="fw-bold fs-6" dir="rtl">{{ $item->name_ar }}</div>
                             @if(!empty($item->name_ur))
                                 <div class="text-muted small mt-1" dir="rtl">{{ $item->name_ur }}</div>
                             @endif
                         </td>
                         <td>
-                            <div class="fw-semibold text-info">{{ $item->name_en }}</div>
-                        </td>
-                        <td>
-                            <span class="text-muted small">{{ Str::limit($item->description_ar ?: $item->description_en, 50) }}</span>
+                            <span class="text-muted small">{{ Str::limit($item->description_en ?: $item->description_ar, 50) }}</span>
                         </td>
                         <td class="text-center">
                             <span class="doc-required-badge {{ $item->is_required ? 'badge-is-required' : 'badge-is-optional' }}"
                                   onclick="toggleRequired({{ $item->id }}, this)">
                                 <i class="bx {{ $item->is_required ? 'bx-error-circle' : 'bx-check-circle' }} me-1"></i>
-                                <span>{{ $item->is_required ? 'مطلوب (Required)' : 'اختياري (Optional)' }}</span>
+                                <span>{{ $item->is_required ? 'Required' : 'Optional' }}</span>
                             </span>
                         </td>
                         <td class="text-center">
                             <span class="doc-status-badge {{ $item->is_active ? 'badge-status-active' : 'badge-status-inactive' }}"
                                   onclick="changeStatus({{ $item->id }}, this)">
-                                <span>{{ $item->is_active ? 'مفعل (Active)' : 'معطل (Inactive)' }}</span>
+                                <span>{{ $item->is_active ? 'Active' : 'Inactive' }}</span>
                             </span>
                         </td>
                         <td class="text-center">
                             <span class="badge bg-secondary bg-opacity-25 text-light px-2 py-1">
-                                {{ $item->user_documents_count }} ملف
+                                {{ $item->user_documents_count }} {{ $item->user_documents_count == 1 ? 'file' : 'files' }}
                             </span>
                         </td>
                         <td class="text-center pe-4">
                             <div class="d-inline-flex gap-2">
-                                <a href="{{ route('edit.company.document', $item->id) }}" class="btn btn-sm btn-outline-info rounded-2" title="تعديل">
+                                <a href="{{ route('edit.company.document', $item->id) }}" class="btn btn-sm btn-outline-info rounded-2" title="Edit">
                                     <i class="bx bx-edit fs-6"></i>
                                 </a>
-                                <a href="{{ route('delete.company.document', $item->id) }}" class="btn btn-sm btn-outline-danger rounded-2" id="delete" title="حذف">
+                                <a href="{{ route('delete.company.document', $item->id) }}" class="btn btn-sm btn-outline-danger rounded-2" id="delete" title="Delete">
                                     <i class="bx bx-trash fs-6"></i>
                                 </a>
                             </div>
@@ -134,7 +134,7 @@
                     <tr>
                         <td colspan="8" class="text-center py-5 text-muted">
                             <i class="bx bx-folder-open fs-1 d-block mb-2 text-secondary"></i>
-                            لا توجد متطلبات مستندات مضافة بعد.
+                            No document requirements added yet.
                         </td>
                     </tr>
                     @endforelse
@@ -158,17 +158,17 @@
                     if(response.is_required) {
                         $(element).removeClass('badge-is-optional').addClass('badge-is-required');
                         $(element).find('i').removeClass('bx-check-circle').addClass('bx-error-circle');
-                        $(element).find('span').text('مطلوب (Required)');
+                        $(element).find('span').text('Required');
                     } else {
                         $(element).removeClass('badge-is-required').addClass('badge-is-optional');
                         $(element).find('i').removeClass('bx-error-circle').addClass('bx-check-circle');
-                        $(element).find('span').text('اختياري (Optional)');
+                        $(element).find('span').text('Optional');
                     }
                     toastr.success(response.message);
                 }
             },
             error: function() {
-                toastr.error('حدث خطأ أثناء تعديل الحالة');
+                toastr.error('An error occurred while updating status.');
             }
         });
     }
@@ -185,16 +185,16 @@
                 if(response.status) {
                     if(response.is_active) {
                         $(element).removeClass('badge-status-inactive').addClass('badge-status-active');
-                        $(element).find('span').text('مفعل (Active)');
+                        $(element).find('span').text('Active');
                     } else {
                         $(element).removeClass('badge-status-active').addClass('badge-status-inactive');
-                        $(element).find('span').text('معطل (Inactive)');
+                        $(element).find('span').text('Inactive');
                     }
                     toastr.success(response.message);
                 }
             },
             error: function() {
-                toastr.error('حدث خطأ أثناء تعديل الحالة');
+                toastr.error('An error occurred while updating status.');
             }
         });
     }

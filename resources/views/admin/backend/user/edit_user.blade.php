@@ -563,7 +563,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                             <!-- Secondary Phone Number -->
                             <div class="col-12 col-md-6">
-                                <label for="secondary_phone" class="form-label fw-semibold">Secondary Phone (رقم هاتف إضافي)</label>
+                                <label for="secondary_phone" class="form-label fw-semibold">Secondary Phone</label>
                                 <div class="position-relative">
                                     <input type="text" 
                                            name="secondary_phone" 
@@ -580,10 +580,10 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                             <!-- Country Selection (Optional) -->
                             <div class="col-12 col-md-6">
-                                <label for="country_id" class="form-label fw-semibold">Country (الدولة) <span class="text-slate-400 font-normal fs-8">(Optional / اختياري)</span></label>
+                                <label for="country_id" class="form-label fw-semibold">Country <span class="text-slate-400 font-normal fs-8">(Optional)</span></label>
                                 <div class="position-relative">
                                     <select name="country_id" id="country_id" class="form-select @error('country_id') is-invalid @enderror">
-                                        <option value="">Select Country (اختر الدولة)</option>
+                                        <option value="">Select Country</option>
                                         @foreach($countries as $country)
                                             <option value="{{ $country->id }}" {{ old('country_id', $user->country_id) == $country->id ? 'selected' : '' }}>
                                                 {{ $country->name_en }} ({{ $country->name_ar }})
@@ -598,10 +598,10 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                             <!-- City Selection (Optional) -->
                             <div class="col-12 col-md-6">
-                                <label for="city_id" class="form-label fw-semibold">City (المدينة) <span class="text-slate-400 font-normal fs-8">(Optional / اختياري)</span></label>
+                                <label for="city_id" class="form-label fw-semibold">City <span class="text-slate-400 font-normal fs-8">(Optional)</span></label>
                                 <div class="position-relative">
                                     <select name="city_id" id="city_id" class="form-select @error('city_id') is-invalid @enderror">
-                                        <option value="">Select City (اختر المدينة)</option>
+                                        <option value="">Select City</option>
                                         @foreach($cities as $city)
                                             <option value="{{ $city->id }}" {{ old('city_id', $user->city_id) == $city->id ? 'selected' : '' }}>
                                                 {{ $city->name_en }} ({{ $city->name_ar }})
@@ -687,12 +687,12 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                     <!-- Account Verification & Credit Balance Section -->
                     <div class="mb-4 p-3 rounded-4 border border-primary border-opacity-25" style="background: rgba(58, 119, 187, 0.08);">
                         <h6 class="text-primary fw-bold text-uppercase fs-7 mb-3 d-flex align-items-center gap-2" style="letter-spacing: 0.5px;">
-                            <i class="bx bxs-badge-check fs-5 text-info"></i> Account Verification & Credit Limit (توثيق الحساب والرصيد الائتماني)
+                            <i class="bx bxs-badge-check fs-5 text-info"></i> Account Verification & Credit Limit
                         </h6>
                         <div class="row g-3 align-items-center">
                             <!-- Verification Toggle Switch -->
                             <div class="col-12 col-md-6">
-                                <label class="form-label fw-semibold d-block">Official Verification Status (حالة التوثيق)</label>
+                                <label class="form-label fw-semibold d-block">Official Verification Status</label>
                                 <div class="form-check form-switch p-0 d-flex align-items-center gap-3">
                                     <input class="form-check-input ms-0 mt-0" 
                                            type="checkbox" 
@@ -705,7 +705,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                                     <label class="form-check-label fw-bold d-flex align-items-center gap-2 cursor-pointer" for="is_verified">
                                         <span id="verificationStatusBadge" class="badge {{ old('is_verified', $user->is_verified) ? 'bg-success bg-opacity-20 text-success border border-success' : 'bg-secondary bg-opacity-20 text-slate-400 border border-secondary' }} px-3 py-2 rounded-pill fs-7">
                                             <i id="verificationStatusIcon" class="bx {{ old('is_verified', $user->is_verified) ? 'bxs-badge-check text-info' : 'bx-shield' }} me-1"></i>
-                                            <span id="verificationStatusText">{{ old('is_verified', $user->is_verified) ? 'Verified Account (حساب موثق)' : 'Unverified Account (غير موثق)' }}</span>
+                                            <span id="verificationStatusText">{{ old('is_verified', $user->is_verified) ? 'Verified Account' : 'Unverified Account' }}</span>
                                         </span>
                                     </label>
                                 </div>
@@ -717,7 +717,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                             <!-- Credit Balance / Limit -->
                             <div class="col-12 col-md-6">
                                 <label for="credit" class="form-label fw-semibold">
-                                    Credit Balance / Limit (الرصيد الائتماني المتاح للسحب)
+                                    Credit Balance / Limit
                                 </label>
                                 <div class="position-relative input-group">
                                     <input type="number" 
@@ -837,7 +837,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                             <!-- CR Document Upload & Current Document View -->
                             <div class="col-12 col-md-6">
                                 <label for="commercial_register_doc" class="form-label fw-semibold d-flex align-items-center justify-content-between">
-                                    <span>Commercial Register Document (وثيقة السجل التجاري)</span>
+                                    <span>Commercial Register Document</span>
                                     @if(!empty($cp->commercial_register_doc))
                                         <span class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-25 px-2 py-0.5 fs-8">
                                             <i class="bx bx-check-circle me-1"></i>Document Attached
@@ -986,7 +986,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                         <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 pb-2 border-bottom" style="border-color: var(--driver-subcard-border) !important;">
                             <div>
                                 <h6 class="driver-header-title text-uppercase fs-7 mb-1 d-flex align-items-center gap-2" style="letter-spacing: 0.5px;">
-                                    <i class="bx bx-id-card fs-5 text-warning"></i> Fleet Driver Details & Documentation (بيانات السائق والمستندات)
+                                    <i class="bx bx-id-card fs-5 text-warning"></i> Fleet Driver Details & Documentation
                                 </h6>
                                 <p class="driver-header-desc fs-8 mb-0">
                                     Driver operational credentials, vehicle information, and uploaded official files.
@@ -1003,7 +1003,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                         <div class="row g-3 mb-3">
                             <!-- Driving License Number -->
                             <div class="col-12 col-md-4">
-                                <label for="license_number" class="form-label fw-semibold">Driving License Number (رقم الرخصة)</label>
+                                <label for="license_number" class="form-label fw-semibold">Driving License Number</label>
                                 <div class="position-relative">
                                     <input type="text" 
                                            name="license_number" 
@@ -1023,27 +1023,27 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                             <!-- Availability Status -->
                             <div class="col-12 col-md-4">
-                                <label for="availability_status" class="form-label fw-semibold">Availability Status (حالة التوفر)</label>
+                                <label for="availability_status" class="form-label fw-semibold">Availability Status</label>
                                 <select name="availability_status" id="availability_status" class="form-select">
-                                    <option value="offline" {{ old('availability_status', $dp->availability_status ?? 'offline') == 'offline' ? 'selected' : '' }}>Offline (غير متصل)</option>
-                                    <option value="available" {{ old('availability_status', $dp->availability_status ?? '') == 'available' ? 'selected' : '' }}>Available for Orders (متاح للطلبات)</option>
-                                    <option value="busy" {{ old('availability_status', $dp->availability_status ?? '') == 'busy' ? 'selected' : '' }}>Busy on Trip (مشغول برحلة)</option>
+                                    <option value="offline" {{ old('availability_status', $dp->availability_status ?? 'offline') == 'offline' ? 'selected' : '' }}>Offline</option>
+                                    <option value="available" {{ old('availability_status', $dp->availability_status ?? '') == 'available' ? 'selected' : '' }}>Available for Orders</option>
+                                    <option value="busy" {{ old('availability_status', $dp->availability_status ?? '') == 'busy' ? 'selected' : '' }}>Busy on Trip</option>
                                 </select>
                             </div>
 
                             <!-- Driver Verification Status -->
                             <div class="col-12 col-md-4">
-                                <label for="driver_verification_status" class="form-label fw-semibold">Driver Verification (توثيق الحساب)</label>
+                                <label for="driver_verification_status" class="form-label fw-semibold">Driver Verification</label>
                                 <select name="driver_verification_status" id="driver_verification_status" class="form-select">
-                                    <option value="pending" {{ old('driver_verification_status', $dp->verification_status ?? 'pending') == 'pending' ? 'selected' : '' }}>Pending Verification (قيد المراجعة)</option>
-                                    <option value="verified" {{ old('driver_verification_status', $dp->verification_status ?? '') == 'verified' ? 'selected' : '' }}>Verified Driver (موثق ومعتمد)</option>
-                                    <option value="rejected" {{ old('driver_verification_status', $dp->verification_status ?? '') == 'rejected' ? 'selected' : '' }}>Rejected (مرفوض)</option>
+                                    <option value="pending" {{ old('driver_verification_status', $dp->verification_status ?? 'pending') == 'pending' ? 'selected' : '' }}>Pending Verification</option>
+                                    <option value="verified" {{ old('driver_verification_status', $dp->verification_status ?? '') == 'verified' ? 'selected' : '' }}>Verified Driver</option>
+                                    <option value="rejected" {{ old('driver_verification_status', $dp->verification_status ?? '') == 'rejected' ? 'selected' : '' }}>Rejected</option>
                                 </select>
                             </div>
 
                             <!-- Driver Rejection Reason -->
                             <div class="col-12" id="driverRejectionReasonDiv" style="{{ old('driver_verification_status', $dp->verification_status ?? '') == 'rejected' ? '' : 'display: none;' }}">
-                                <label for="driver_rejection_reason" class="form-label fw-semibold text-danger">Driver Rejection Reason (سبب الرفض)</label>
+                                <label for="driver_rejection_reason" class="form-label fw-semibold text-danger">Driver Rejection Reason</label>
                                 <textarea name="driver_rejection_reason" 
                                           id="driver_rejection_reason" 
                                           rows="2" 
@@ -1053,7 +1053,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                             <!-- Wallet Balance -->
                             <div class="col-12 col-md-6">
-                                <label for="wallet_balance" class="form-label fw-semibold">Driver Wallet Balance (رصيد المحفظة)</label>
+                                <label for="wallet_balance" class="form-label fw-semibold">Driver Wallet Balance</label>
                                 <div class="position-relative">
                                     <input type="number" 
                                            step="0.01"
@@ -1071,7 +1071,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                             <!-- Driver Rating -->
                             <div class="col-12 col-md-6">
-                                <label for="rating" class="form-label fw-semibold">Driver Rating (تقييم السائق)</label>
+                                <label for="rating" class="form-label fw-semibold">Driver Rating</label>
                                 <div class="position-relative">
                                     <input type="number" 
                                            step="0.1"
@@ -1093,12 +1093,12 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                         <!-- 2. Assigned / Main Vehicle Specifications -->
                         <div class="p-3 mb-3 driver-subcard">
                             <h6 class="driver-subcard-title fs-7 mb-2 d-flex align-items-center gap-1.5">
-                                <i class="bx bx-truck fs-5 text-warning"></i> Vehicle & Truck Specifications (بيانات ومواصفات الشاحنة)
+                                <i class="bx bx-truck fs-5 text-warning"></i> Vehicle & Truck Specifications
                             </h6>
                             <div class="row g-3">
                                 <!-- Truck Type -->
                                 <div class="col-12 col-md-6">
-                                    <label for="truck_type_id" class="form-label fw-semibold">Truck Type (نوع الشاحنة)</label>
+                                    <label for="truck_type_id" class="form-label fw-semibold">Truck Type</label>
                                     <div class="position-relative">
                                         <select name="truck_type_id" id="truck_type_id" class="form-select @error('truck_type_id') is-invalid @enderror" style="padding-left: 48px !important;">
                                             <option value="">-- Select Truck Type --</option>
@@ -1121,7 +1121,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                                 <!-- Plate Number -->
                                 <div class="col-12 col-md-3">
-                                    <label for="plate_number" class="form-label fw-semibold">Plate Number (رقم اللوحة)</label>
+                                    <label for="plate_number" class="form-label fw-semibold">Plate Number</label>
                                     <div class="position-relative">
                                         <input type="text" 
                                                name="plate_number" 
@@ -1141,7 +1141,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                                 <!-- Model Year -->
                                 <div class="col-12 col-md-3">
-                                    <label for="model_year" class="form-label fw-semibold">Model Year (سنة الصنع)</label>
+                                    <label for="model_year" class="form-label fw-semibold">Model Year</label>
                                     <div class="position-relative">
                                         <input type="text" 
                                                name="model_year" 
@@ -1161,7 +1161,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                                 <!-- Administrative Number / Capacity -->
                                 <div class="col-12 col-md-6">
-                                    <label for="administrative_number" class="form-label fw-semibold">Capacity / Weight / Admin No. (الحمولة / الرقم الإداري)</label>
+                                    <label for="administrative_number" class="form-label fw-semibold">Capacity / Weight / Admin No.</label>
                                     <div class="position-relative">
                                         <input type="text" 
                                                name="administrative_number" 
@@ -1184,7 +1184,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                                     <div class="form-check form-switch pt-3">
                                         <input class="form-check-input" type="checkbox" name="is_main_truck" id="is_main_truck" value="1" {{ old('is_main_truck', $dp->is_main_truck ?? 1) ? 'checked' : '' }}>
                                         <label class="form-check-label fw-semibold ms-2" for="is_main_truck">
-                                            Set as Main Truck for Driver (تعيين كشاحنة رئيسية)
+                                            Set as Main Truck for Driver
                                         </label>
                                     </div>
                                 </div>
@@ -1194,12 +1194,12 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                         <!-- 3. Driver Official Documents Upload & Preview -->
                         <div class="p-3 driver-subcard">
                             <h6 class="driver-subcard-title fs-7 mb-3 d-flex align-items-center gap-1.5">
-                                <i class="bx bx-file fs-5 text-warning"></i> Upload / Replace Official Driver Documents (مستندات السائق الرسمية)
+                                <i class="bx bx-file fs-5 text-warning"></i> Upload / Replace Official Driver Documents
                             </h6>
                             <div class="row g-3">
                                 <!-- Civil ID Photo -->
                                 <div class="col-12 col-md-6">
-                                    <label for="civil_id_photo" class="form-label fw-semibold">Civil / National ID Document (البطاقة المدنية / الهوية)</label>
+                                    <label for="civil_id_photo" class="form-label fw-semibold">Civil / National ID Document</label>
                                     <input type="file" 
                                            name="civil_id_photo" 
                                            id="civil_id_photo" 
@@ -1256,7 +1256,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                                 <!-- Driving License Photo -->
                                 <div class="col-12 col-md-6">
-                                    <label for="license_photo" class="form-label fw-semibold">Driving License Document (رخصة القيادة)</label>
+                                    <label for="license_photo" class="form-label fw-semibold">Driving License Document</label>
                                     <input type="file" 
                                            name="license_photo" 
                                            id="license_photo" 
@@ -1313,7 +1313,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                                 <!-- Passport Copy Photo -->
                                 <div class="col-12 col-md-6">
-                                    <label for="passport_photo" class="form-label fw-semibold">Passport Copy Document (صورة جواز السفر)</label>
+                                    <label for="passport_photo" class="form-label fw-semibold">Passport Copy Document</label>
                                     <input type="file" 
                                            name="passport_photo" 
                                            id="passport_photo" 
@@ -1370,7 +1370,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
 
                                 <!-- Truck Registration Photo -->
                                 <div class="col-12 col-md-6">
-                                    <label for="truck_registration_photo" class="form-label fw-semibold">Truck Registration Document (دفتر ملكية الشاحنة)</label>
+                                    <label for="truck_registration_photo" class="form-label fw-semibold">Truck Registration Document</label>
                                     <input type="file" 
                                            name="truck_registration_photo" 
                                            id="truck_registration_photo" 
@@ -1433,7 +1433,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                         <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 pb-2 border-bottom" style="border-color: var(--doc-box-border) !important;">
                             <div>
                                 <h6 class="section-header-title text-uppercase fs-7 mb-1 d-flex align-items-center gap-2" style="letter-spacing: 0.5px;">
-                                    <i class="bx bx-list-check fs-5"></i> Specify Required Documents for this Client (تحديد المستندات المطلوبة للرفع)
+                                    <i class="bx bx-list-check fs-5"></i> Specify Required Documents for this Client
                                 </h6>
                                 <p class="section-header-desc fs-8 mb-0">
                                     Check which official documents are mandatory for this company to upload. The client's mobile app will sync these requirements in real-time.
@@ -1459,13 +1459,13 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                                     <i class="bx bx-reset me-1"></i>Reset to Defaults
                                 </button>
                                 <button type="button" class="btn btn-xs btn-outline-warning rounded-2 px-2.5 py-1 fs-8 fw-semibold" id="btnOpenAddCustomDocModal" data-bs-toggle="modal" data-bs-target="#addCustomDocModal">
-                                    <i class="bx bx-plus-circle me-1"></i>+ Add Custom Document (إضافة مستند إضافي)
+                                    <i class="bx bx-plus-circle me-1"></i>+ Add Custom Document
                                 </button>
                             </div>
                             <div>
                                 <button type="button" class="btn btn-sm btn-info rounded-3 px-3 py-1.5 fw-bold d-inline-flex align-items-center gap-1.5 shadow-sm text-dark" id="btnSendDocRequestNotification">
                                     <i class="bx bx-bell fs-6"></i>
-                                    <span>Send Upload Request to Client (إرسال إشعار للعميل)</span>
+                                    <span>Send Upload Request to Client</span>
                                 </button>
                             </div>
                         </div>
@@ -1562,7 +1562,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                             <div class="form-check form-switch m-0">
                                 <input class="form-check-input" type="checkbox" name="send_doc_request_notification" value="1" id="sendDocRequestNotif" checked>
                                 <label class="form-check-label section-header-desc fs-8" for="sendDocRequestNotif">
-                                    <i class="bx bx-bell me-1 text-info"></i> Send push/in-app alert to client when saving changes (إرسال إشعار في التطبيق للعميل عند حفظ التعديلات)
+                                    <i class="bx bx-bell me-1 text-info"></i> Send push/in-app alert to client when saving changes
                                 </label>
                             </div>
                             <div class="section-header-desc fs-8">
@@ -1581,25 +1581,25 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                                     [
                                         'field' => 'civil_id_photo',
                                         'title' => 'Civil ID / National ID',
-                                        'title_ar' => 'البطاقة المدنية / الهوية الوطنية',
+                                        'title_ar' => '',
                                         'icon' => 'bx-id-card',
                                     ],
                                     [
                                         'field' => 'license_photo',
                                         'title' => 'Driving License',
-                                        'title_ar' => 'رخصة القيادة',
+                                        'title_ar' => '',
                                         'icon' => 'bx-credit-card-front',
                                     ],
                                     [
                                         'field' => 'passport_photo',
                                         'title' => 'Passport Copy',
-                                        'title_ar' => 'صورة جواز السفر',
+                                        'title_ar' => '',
                                         'icon' => 'bx-book-bookmark',
                                     ],
                                     [
                                         'field' => 'truck_registration_photo',
-                                        'title' => 'Vehicle Registration (دفتر الشاحنة)',
-                                        'title_ar' => 'دفتر ملكية المركبة',
+                                        'title' => 'Vehicle Registration',
+                                        'title_ar' => '',
                                         'icon' => 'bx-car',
                                     ],
                                 ];
@@ -1632,7 +1632,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                         <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3 pb-2 border-bottom" style="border-color: var(--doc-box-border) !important;">
                             <div>
                                 <h6 class="section-header-title text-uppercase fs-7 mb-1 d-flex align-items-center gap-2" style="letter-spacing: 0.5px;">
-                                    <i class="bx bx-file-blank fs-5 text-info"></i> Uploaded Documents from Mobile App (المستندات المرفوعة من التطبيق)
+                                    <i class="bx bx-file-blank fs-5 text-info"></i> Uploaded Documents from Mobile App
                                 </h6>
                                 <p class="section-header-desc fs-8 mb-0">
                                     Official identification, vehicle registration, and verification files uploaded by this user via the mobile application.
@@ -1801,7 +1801,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
                                                         <span class="doc-sub fs-8">{{ $ddoc['title_ar'] }}</span>
                                                     </div>
                                                     <div class="d-flex flex-column align-items-end gap-1">
-                                                        <span class="badge badge-def-req fs-8">Mandatory (إلزامي)</span>
+                                                        <span class="badge badge-def-req fs-8">Mandatory</span>
                                                         <span>
                                                             @if($ddoc['status'] === 'verified')
                                                                 <span class="badge badge-st-approved fs-8"><i class="bx bx-check-circle me-1"></i>Verified</span>
@@ -2010,7 +2010,7 @@ html:not(.dark-theme) .driver-profile-panel .text-warning {
         $('#country_id').on('change', function() {
             var countryId = $(this).val();
             var $citySelect = $('#city_id');
-            $citySelect.empty().append('<option value="">Select City (اختر المدينة)</option>');
+            $citySelect.empty().append('<option value="">Select City</option>');
 
             if (countryId) {
                 $.ajax({
@@ -2054,11 +2054,11 @@ function updateVerificationBadge(checked) {
     if (checked) {
         badge.className = 'badge bg-success bg-opacity-20 text-success border border-success px-3 py-2 rounded-pill fs-7';
         icon.className = 'bx bxs-badge-check text-info me-1';
-        text.innerText = 'Verified Account (حساب موثق)';
+        text.innerText = 'Verified Account';
     } else {
         badge.className = 'badge bg-secondary bg-opacity-20 text-slate-400 border border-secondary px-3 py-2 rounded-pill fs-7';
         icon.className = 'bx bx-shield me-1';
-        text.innerText = 'Unverified Account (غير موثق)';
+        text.innerText = 'Unverified Account';
     }
 }
 </script>
@@ -2070,7 +2070,7 @@ function updateVerificationBadge(checked) {
         <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
             <div class="modal-header border-bottom py-3 px-4">
                 <h6 class="modal-title fw-bold text-danger d-flex align-items-center gap-2" id="docRejectModalLabel">
-                    <i class="bx bx-x-circle fs-5"></i> Reject Document (رفض المستند)
+                    <i class="bx bx-x-circle fs-5"></i> Reject Document
                 </h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
@@ -2104,7 +2104,7 @@ function updateVerificationBadge(checked) {
         <div class="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
             <div class="modal-header border-bottom py-3 px-4">
                 <h6 class="modal-title fw-bold text-info d-flex align-items-center gap-2" id="addCustomDocModalLabel">
-                    <i class="bx bx-file-blank fs-5"></i> Add Custom Required Document (إضافة مستند إضافي مطلوب)
+                    <i class="bx bx-file-blank fs-5"></i> Add Custom Required Document
                 </h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
@@ -2122,11 +2122,12 @@ function updateVerificationBadge(checked) {
                                placeholder="e.g. Municipal License / Food Safety Certificate">
                     </div>
                     <div class="mb-3">
-                        <label for="custom_doc_name_ar" class="form-label fw-semibold fs-7">اسم المستند (بالعربي)</label>
+                        <label for="custom_doc_name_ar" class="form-label fw-semibold fs-7">Document Name (Arabic)</label>
                         <input type="text" class="form-control" 
                                id="custom_doc_name_ar" 
                                name="name_ar" 
-                               placeholder="مثال: رخصة البلدية / شهادة سلامة الأغذية">
+                               dir="rtl"
+                               placeholder="Enter Arabic document name (optional)">
                     </div>
                     <div class="mb-3">
                         <label for="custom_doc_desc_en" class="form-label fw-semibold fs-7">Instructions / Description (Optional)</label>
@@ -2140,13 +2141,13 @@ function updateVerificationBadge(checked) {
                         <div class="form-check form-switch mb-2">
                             <input class="form-check-input" type="checkbox" name="is_required" value="1" id="custom_doc_is_required" checked>
                             <label class="form-check-label fw-semibold cursor-pointer fs-7" for="custom_doc_is_required">
-                                Mandatory Requirement (مستند إلزامي)
+                                Mandatory Requirement
                             </label>
                         </div>
                         <div class="form-check form-switch m-0">
                             <input class="form-check-input" type="checkbox" name="send_notif" value="1" id="custom_doc_send_notif" checked>
                             <label class="form-check-label text-info fw-semibold cursor-pointer fs-7" for="custom_doc_send_notif">
-                                <i class="bx bx-bell me-1"></i> Send in-app notification to client immediately (إرسال إشعار فوري للتطبيق)
+                                <i class="bx bx-bell me-1"></i> Send in-app notification to client immediately
                             </label>
                         </div>
                     </div>

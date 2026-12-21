@@ -317,7 +317,7 @@ html.light-theme .btn-customs-toggle.active-no {
             <div class="alert alert-danger border-0 rounded-4 p-3 mb-4 shadow-sm" style="background: rgba(244,63,94,0.18); border: 1px solid rgba(244,63,94,0.4) !important;">
                 <div class="d-flex align-items-center gap-2 mb-2">
                     <i class="bx bx-error-circle fs-4 text-danger"></i>
-                    <h6 class="fw-bold mb-0 text-danger">Validation Errors (تنبيه: يوجد أخطاء في البيانات المدخلة يرجى تصحيحها):</h6>
+                    <h6 class="fw-bold mb-0 text-danger">Validation Errors (Please review and fix the errors below):</h6>
                 </div>
                 <ul class="mb-0 ps-3 text-white">
                     @foreach($errors->all() as $error)
@@ -386,7 +386,7 @@ html.light-theme .btn-customs-toggle.active-no {
                 <div class="col-12 col-md-6">
                     <label class="form-label">Number of Trucks <small class="text-muted">(Optional · Leave empty for customer-defined)</small></label>
                     <input type="number" name="number_of_trucks" id="number_of_trucks" class="form-control" placeholder="Open (Customer chooses at booking)" value="{{ old('number_of_trucks', ($trip->number_of_trucks ?? 0) > 0 ? $trip->number_of_trucks : '') }}" min="1">
-                    <small class="text-muted d-block mt-1">اتركه فارغاً ليحدد العميل عدد الشاحنات المطلوبة بحرية (أو أدخل رقماً لوضع حد أقصى).</small>
+                    <small class="text-muted d-block mt-1">Leave empty so the customer can choose the required number of trucks freely (or enter a number to set a maximum limit).</small>
                 </div>
                 <div class="col-12 col-md-6">
                     <label class="form-label">Total Approx. Weight (Tons)</label>
@@ -399,11 +399,11 @@ html.light-theme .btn-customs-toggle.active-no {
                 {{-- Shipment Type & Shipment Nature --}}
                 <div class="col-12 col-md-6">
                     <label class="form-label d-flex justify-content-between align-items-center">
-                        <span><i class="bx bx-package text-info me-1"></i>Shipment Type (نوع الشحنة)</span>
+                        <span><i class="bx bx-package text-info me-1"></i>Shipment Type</span>
                         <small class="text-muted">Optional</small>
                     </label>
                     <select name="shipment_type_id" id="shipment_type_id" class="form-select">
-                        <option value="">-- All / General Shipment Types (الكل / عام) --</option>
+                        <option value="">-- All / General Shipment Types --</option>
                         @foreach($shipmentTypes as $st)
                             <option value="{{ $st->id }}" {{ old('shipment_type_id', $trip->shipment_type_id) == $st->id ? 'selected' : '' }}>
                                 {{ $st->name_en }} @if(!empty($st->name_ar)) - {{ $st->name_ar }} @endif
@@ -413,11 +413,11 @@ html.light-theme .btn-customs-toggle.active-no {
                 </div>
                 <div class="col-12 col-md-6">
                     <label class="form-label d-flex justify-content-between align-items-center">
-                        <span><i class="bx bx-category text-info me-1"></i>Shipment Nature (طبيعة الشحنة)</span>
+                        <span><i class="bx bx-category text-info me-1"></i>Shipment Nature</span>
                         <small class="text-muted">Optional</small>
                     </label>
                     <select name="shipment_nature_id" id="shipment_nature_id" class="form-select">
-                        <option value="">-- All / General Natures (الكل / عام) --</option>
+                        <option value="">-- All / General Natures --</option>
                         @foreach($shipmentNatures as $sn)
                             <option value="{{ $sn->id }}" {{ old('shipment_nature_id', $trip->shipment_nature_id) == $sn->id ? 'selected' : '' }}>
                                 {{ $sn->name_en }} @if(!empty($sn->name_ar)) - {{ $sn->name_ar }} @endif
@@ -429,7 +429,7 @@ html.light-theme .btn-customs-toggle.active-no {
                 {{-- Customs Clearance Toggle (International Routes Only) --}}
                 <div class="col-12 col-md-6" id="customs_clearance_wrapper">
                     <label class="form-label d-flex justify-content-between align-items-center">
-                        <span><i class="bx bx-shield-quarter text-info me-1"></i>Customs Clearance <span class="text-info">(التخليص الجمركي)</span></span>
+                        <span><i class="bx bx-shield-quarter text-info me-1"></i>Customs Clearance</span>
                         <small class="text-muted">International Only</small>
                     </label>
                     @php $isCustoms = old('customs_clearance', $trip->customs_clearance ? 1 : 0); @endphp
@@ -439,14 +439,14 @@ html.light-theme .btn-customs-toggle.active-no {
                             <i class="bx bx-check-circle"></i>
                             <div>
                                 <div class="fw-bold">Yes</div>
-                                <small style="font-size:0.74rem;opacity:0.85;">Customs Included (يشمل التخليص)</small>
+                                <small style="font-size:0.74rem;opacity:0.85;">Customs Included</small>
                             </div>
                         </button>
                         <button type="button" class="btn-customs-toggle {{ $isCustoms == 0 ? 'active-no' : '' }}" data-val="0">
                             <i class="bx bx-x-circle"></i>
                             <div>
                                 <div class="fw-bold">No</div>
-                                <small style="font-size:0.74rem;opacity:0.85;">No Clearance (بدون تخليص)</small>
+                                <small style="font-size:0.74rem;opacity:0.85;">No Clearance</small>
                             </div>
                         </button>
                     </div>
@@ -458,12 +458,12 @@ html.light-theme .btn-customs-toggle.active-no {
                     <textarea name="notes" class="form-control" rows="2" style="height:68px;" placeholder="Notes shown to customers in English (optional)...">{{ old('notes', $trip->notes) }}</textarea>
                 </div>
                 <div class="col-12 col-md-4">
-                    <label class="form-label">ملاحظات الإدارة (عربي)</label>
-                    <textarea name="notes_ar" dir="rtl" class="form-control" rows="2" style="height:68px;" placeholder="ملاحظات تظهر للعميل باللغة العربية (اختياري)...">{{ old('notes_ar', $trip->notes_ar) }}</textarea>
+                    <label class="form-label">Admin Notes (Arabic)</label>
+                    <textarea name="notes_ar" dir="rtl" class="form-control" rows="2" style="height:68px;" placeholder="Notes shown to customers in Arabic (optional)...">{{ old('notes_ar', $trip->notes_ar) }}</textarea>
                 </div>
                 <div class="col-12 col-md-4">
-                    <label class="form-label">انتظامیہ کے نوٹس (اردو)</label>
-                    <textarea name="notes_ur" dir="rtl" class="form-control" rows="2" style="height:68px;" placeholder="اردو میں کسٹمر کے لیے نوٹس (اختیاری)...">{{ old('notes_ur', $trip->notes_ur) }}</textarea>
+                    <label class="form-label">Admin Notes (Urdu)</label>
+                    <textarea name="notes_ur" dir="rtl" class="form-control" rows="2" style="height:68px;" placeholder="Notes shown to customers in Urdu (optional)...">{{ old('notes_ur', $trip->notes_ur) }}</textarea>
                 </div>
             </div>
 
@@ -484,14 +484,14 @@ html.light-theme .btn-customs-toggle.active-no {
                     </select>
                 </div>
                 <div class="col-12 col-md-4">
-                    <label class="form-label">Trip Date <span class="badge bg-secondary bg-opacity-25 text-warning ms-1" style="font-size:0.72rem;">غير فعال / يحدد لاحقاً في الطلب</span></label>
+                    <label class="form-label">Trip Date <span class="badge bg-secondary bg-opacity-25 text-warning ms-1" style="font-size:0.72rem;">Disabled · Set later in order</span></label>
                     <input type="date" name="trip_date" class="form-control" value="{{ old('trip_date', $trip->trip_date) }}" disabled style="background-color: rgba(255,255,255,0.05); cursor: not-allowed; opacity: 0.6;">
-                    <div class="form-text text-muted" style="font-size:0.75rem;"><i class="bx bx-lock-alt me-1 text-warning"></i>تم تعطيل الحقل هنا، ويتم تحديد التاريخ لاحقاً عند إنشاء الطلب (Add Scheduled Trip Order).</div>
+                    <div class="form-text text-muted" style="font-size:0.75rem;"><i class="bx bx-lock-alt me-1 text-warning"></i>Disabled here; the date is specified later when creating a Scheduled Trip Order.</div>
                 </div>
                 <div class="col-12 col-md-4">
-                    <label class="form-label">Trip Departure Time <span class="badge bg-secondary bg-opacity-25 text-warning ms-1" style="font-size:0.72rem;">غير فعال / يحدد لاحقاً</span></label>
+                    <label class="form-label">Trip Departure Time <span class="badge bg-secondary bg-opacity-25 text-warning ms-1" style="font-size:0.72rem;">Disabled · Set later</span></label>
                     <input type="time" name="trip_time" class="form-control" value="{{ old('trip_time', $trip->trip_time) }}" disabled style="background-color: rgba(255,255,255,0.05); cursor: not-allowed; opacity: 0.6;">
-                    <div class="form-text text-muted" style="font-size:0.75rem;"><i class="bx bx-lock-alt me-1 text-warning"></i>تم تعطيل الحقل هنا، ويتم تحديد الوقت لاحقاً عند إنشاء الطلب.</div>
+                    <div class="form-text text-muted" style="font-size:0.75rem;"><i class="bx bx-lock-alt me-1 text-warning"></i>Disabled here; departure time is specified later when creating the order.</div>
                 </div>
             </div>
 
@@ -511,7 +511,7 @@ html.light-theme .btn-customs-toggle.active-no {
                 <div class="col-12 col-md-4">
                     <label class="form-label" style="color: #0F172A; font-weight: 700;">
                         Driver Payout per Truck (KWD)
-                        <span class="badge bg-info bg-opacity-10 text-info ms-1" style="font-size:0.7rem;">يظهر للسائق فقط</span>
+                        <span class="badge bg-info bg-opacity-10 text-info ms-1" style="font-size:0.7rem;">Driver Only</span>
                     </label>
                     <div class="input-group">
                         <input type="number" step="0.01" min="0" id="driver_price_input" name="driver_price" class="form-control" placeholder="e.g. 80.00 (Optional)" value="{{ old('driver_price', $trip->driver_price) }}" style="background: #ffffff; color: #0F172A; border-color: #cbd5e1;">
@@ -523,10 +523,10 @@ html.light-theme .btn-customs-toggle.active-no {
                     <label class="form-label" style="color: #0F172A; font-weight: 700;">Driver Payment Schedule</label>
                     <select name="driver_payment_type" id="driver_payment_type" class="form-select" style="background: #ffffff; color: #0F172A; border-color: #cbd5e1;">
                         <option value="full_after" {{ old('driver_payment_type', $trip->driver_payment_type ?? 'full_after') === 'full_after' ? 'selected' : '' }}>
-                            100% Upon Completion (دفع كامل بعد انتهاء الرحلة)
+                            100% Upon Completion
                         </option>
                         <option value="split_50_50" {{ old('driver_payment_type', $trip->driver_payment_type) === 'split_50_50' ? 'selected' : '' }}>
-                            50% Start + 50% Completion (50% عند البداية و 50% عند النهاية)
+                            50% Start + 50% Completion
                         </option>
                     </select>
                 </div>
@@ -534,7 +534,7 @@ html.light-theme .btn-customs-toggle.active-no {
                     <div class="form-check form-switch mt-1">
                         <input class="form-check-input" type="checkbox" id="fleet_override" name="fleet_override" value="1" {{ old('fleet_override', $trip->fleet_override) ? 'checked' : '' }}>
                         <label class="form-check-label fw-semibold" for="fleet_override" style="color: #0F172A;">
-                            Allow Early Fleet Movement Override (السماح ببدء التحرك قبل اكتمال باقي السائقين)
+                            Allow Early Fleet Movement Override
                         </label>
                     </div>
                 </div>
@@ -612,7 +612,7 @@ html.light-theme .btn-customs-toggle.active-no {
 
             {{-- ════ 5. REQUIRED TRIP DOCUMENTS ════ --}}
             <div class="d-flex flex-column flex-sm-row justify-content-between align-items-sm-center mb-3 gap-2">
-                <div class="tp-section-title mb-0"><i class="bx bx-file me-1"></i>Step 5: Required Trip Documents (المستندات المطلوبة للرحلة)</div>
+                <div class="tp-section-title mb-0"><i class="bx bx-file me-1"></i>Step 5: Required Trip Documents</div>
                 <div class="d-flex align-items-center gap-2">
                     <button type="button" class="btn btn-sm btn-outline-info rounded-pill px-3" id="btnSelectRecommendedDocs">
                         <i class="bx bx-check-double me-1"></i>Recommended (3)
@@ -634,49 +634,42 @@ html.light-theme .btn-customs-toggle.active-no {
                     $presetDocs = [
                         [
                             'name' => 'Commercial Invoice',
-                            'name_ar' => 'الفاتورة التجارية',
                             'desc' => 'Official price & cargo value breakdown (PDF)',
                             'icon' => 'bx bx-receipt',
                             'rec' => true,
                         ],
                         [
                             'name' => 'Packing List',
-                            'name_ar' => 'قائمة التعبئة',
                             'desc' => 'Detailed item inventory, dimensions & weight (PDF/XLS)',
                             'icon' => 'bx bx-list-check',
                             'rec' => true,
                         ],
                         [
                             'name' => 'Customs Clearance Certificate',
-                            'name_ar' => 'شهادة التخليص الجمركي',
                             'desc' => 'Border / port customs import & export clearance (PDF)',
                             'icon' => 'bx bx-shield-quarter',
                             'rec' => true,
                         ],
                         [
                             'name' => 'Cargo Photo / Inspection Scan',
-                            'name_ar' => 'صورة البضاعة / فحص الشحنة',
                             'desc' => 'Pre-loading visual inspection photo or cargo scan (JPG/PNG)',
                             'icon' => 'bx bx-camera',
                             'rec' => false,
                         ],
                         [
                             'name' => 'Bill of Lading / Waybill',
-                            'name_ar' => 'بوليصة الشحن',
                             'desc' => 'Carrier contract, consignor receipt & manifest (PDF)',
                             'icon' => 'bx bx-file-blank',
                             'rec' => false,
                         ],
                         [
                             'name' => 'Certificate of Origin',
-                            'name_ar' => 'شهادة المنشأ',
                             'desc' => 'Chamber of commerce country of origin certificate (PDF)',
                             'icon' => 'bx bx-badge-check',
                             'rec' => false,
                         ],
                         [
                             'name' => 'Dangerous Goods / Hazmat Declaration',
-                            'name_ar' => 'إقرار المواد الخطرة',
                             'desc' => 'Mandatory handling declaration for regulated chemical goods',
                             'icon' => 'bx bx-error',
                             'rec' => false,
@@ -698,7 +691,6 @@ html.light-theme .btn-customs-toggle.active-no {
                                 <span>{{ $doc['name'] }}</span>
                                 <div class="doc-check"><i class="bx bx-check"></i></div>
                             </div>
-                            <small class="text-info d-block mb-1" style="font-size:0.75rem;">{{ $doc['name_ar'] }}</small>
                             <p class="doc-sub">{{ $doc['desc'] }}</p>
                         </div>
                     </div>
@@ -725,7 +717,7 @@ html.light-theme .btn-customs-toggle.active-no {
 
             {{-- Custom Document Adder --}}
             <div class="p-3 rounded-3 mb-4" style="background: rgba(255,255,255,0.03); border: 1px dashed rgba(6,182,212,0.3);">
-                <label class="form-label mb-2"><i class="bx bx-plus-circle text-info me-1"></i>Add Custom Document Type (مستند إضافي خاص)</label>
+                <label class="form-label mb-2"><i class="bx bx-plus-circle text-info me-1"></i>Add Custom Document Type</label>
                 <div class="input-group">
                     <input type="text" id="customDocInput" class="form-control" placeholder="e.g. Health Certificate, Temperature Log, Import Permit...">
                     <button type="button" class="btn btn-outline-info px-4 fw-bold" id="btnAddCustomDoc">

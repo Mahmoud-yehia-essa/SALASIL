@@ -169,50 +169,50 @@
                                 <!-- Multilingual Title & Description -->
                                 <ul class="nav nav-tabs border-secondary border-opacity-25 mb-3" role="tablist">
                                     <li class="nav-item" role="presentation">
-                                        <button class="nav-link active py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#lang-ar-{{ $uid }}" type="button" role="tab">العربية</button>
+                                        <button class="nav-link active py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#lang-en-{{ $uid }}" type="button" role="tab">English</button>
                                     </li>
                                     <li class="nav-item" role="presentation">
-                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#lang-en-{{ $uid }}" type="button" role="tab">English</button>
+                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#lang-ar-{{ $uid }}" type="button" role="tab">Arabic</button>
                                     </li>
                                     <li class="nav-item" role="presentation">
-                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#lang-ur-{{ $uid }}" type="button" role="tab">اردو</button>
+                                        <button class="nav-link py-1 px-3 small fw-semibold" data-bs-toggle="tab" data-bs-target="#lang-ur-{{ $uid }}" type="button" role="tab">Urdu</button>
                                     </li>
                                 </ul>
 
                                 <div class="tab-content mb-3">
-                                    <!-- Arabic -->
-                                    <div class="tab-pane fade show active" id="lang-ar-{{ $uid }}" role="tabpanel">
-                                        <div class="mb-2">
-                                            <label class="form-label small fw-semibold">عنوان التحديث (AR)</label>
-                                            <input type="text" name="title_ar" dir="rtl" class="form-control rounded-3" value="{{ $item->title_ar ?? 'يتوفر تحديث جديد' }}" placeholder="يتوفر تحديث جديد">
-                                        </div>
-                                        <div>
-                                            <label class="form-label small fw-semibold">وصف التحديث (AR)</label>
-                                            <textarea name="description_ar" dir="rtl" rows="3" class="form-control rounded-3" placeholder="أضف تفاصيل التحسينات والمميزات الجديدة...">{{ $item->description_ar ?? '' }}</textarea>
-                                        </div>
-                                    </div>
-
                                     <!-- English -->
-                                    <div class="tab-pane fade" id="lang-en-{{ $uid }}" role="tabpanel">
+                                    <div class="tab-pane fade show active" id="lang-en-{{ $uid }}" role="tabpanel">
                                         <div class="mb-2">
-                                            <label class="form-label small fw-semibold">Update Title (EN)</label>
+                                            <label class="form-label small fw-semibold">Update Title (English)</label>
                                             <input type="text" name="title_en" class="form-control rounded-3" value="{{ $item->title_en ?? 'New Update Available' }}" placeholder="New Update Available">
                                         </div>
                                         <div>
-                                            <label class="form-label small fw-semibold">Update Description (EN)</label>
+                                            <label class="form-label small fw-semibold">Update Description (English)</label>
                                             <textarea name="description_en" rows="3" class="form-control rounded-3" placeholder="What's new in this update...">{{ $item->description_en ?? '' }}</textarea>
+                                        </div>
+                                    </div>
+
+                                    <!-- Arabic -->
+                                    <div class="tab-pane fade" id="lang-ar-{{ $uid }}" role="tabpanel">
+                                        <div class="mb-2">
+                                            <label class="form-label small fw-semibold">Update Title (Arabic)</label>
+                                            <input type="text" name="title_ar" dir="rtl" class="form-control rounded-3" value="{{ $item->title_ar ?? 'يتوفر تحديث جديد' }}" placeholder="Enter Arabic update title">
+                                        </div>
+                                        <div>
+                                            <label class="form-label small fw-semibold">Update Description (Arabic)</label>
+                                            <textarea name="description_ar" dir="rtl" rows="3" class="form-control rounded-3" placeholder="Enter Arabic update description...">{{ $item->description_ar ?? '' }}</textarea>
                                         </div>
                                     </div>
 
                                     <!-- Urdu -->
                                     <div class="tab-pane fade" id="lang-ur-{{ $uid }}" role="tabpanel">
                                         <div class="mb-2">
-                                            <label class="form-label small fw-semibold">اپ ڈیٹ عنوان (UR)</label>
-                                            <input type="text" name="title_ur" dir="rtl" class="form-control rounded-3" value="{{ $item->title_ur ?? 'نیا اپ ڈیٹ دستیاب ہے' }}" placeholder="نیا اپ ڈیٹ دستیاب ہے">
+                                            <label class="form-label small fw-semibold">Update Title (Urdu)</label>
+                                            <input type="text" name="title_ur" dir="rtl" class="form-control rounded-3" value="{{ $item->title_ur ?? 'نیا اپ ڈیٹ دستیاب ہے' }}" placeholder="Enter Urdu update title">
                                         </div>
                                         <div>
-                                            <label class="form-label small fw-semibold">اپ ڈیٹ تفصیل (UR)</label>
-                                            <textarea name="description_ur" dir="rtl" rows="3" class="form-control rounded-3" placeholder="اس اپ ڈیٹ میں نئی خصوصیات...">{{ $item->description_ur ?? '' }}</textarea>
+                                            <label class="form-label small fw-semibold">Update Description (Urdu)</label>
+                                            <textarea name="description_ur" dir="rtl" rows="3" class="form-control rounded-3" placeholder="Enter Urdu update description...">{{ $item->description_ur ?? '' }}</textarea>
                                         </div>
                                     </div>
                                 </div>

@@ -63,7 +63,7 @@
                                        id="name_ar" 
                                        class="form-control @error('name_ar') is-invalid @enderror" 
                                        style="direction: rtl;"
-                                       placeholder="مثال: الكويت / المملكة العربية السعودية"
+                                       placeholder="Enter Arabic country name"
                                        value="{{ old('name_ar') }}"
                                        required>
                                 <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none;">
@@ -77,7 +77,7 @@
 
                         <!-- Country Name Urdu (Optional) -->
                         <div class="col-12 col-md-6">
-                            <label for="name_ur" class="form-label fw-semibold">Country Name (Urdu) - اردو <small class="text-muted fw-normal">(Optional)</small></label>
+                            <label for="name_ur" class="form-label fw-semibold">Country Name (Urdu) <small class="text-muted fw-normal">(Optional)</small></label>
                             <div class="position-relative">
                                 <input type="text" 
                                        name="name_ur" 
@@ -85,7 +85,7 @@
                                        dir="rtl"
                                        class="form-control @error('name_ur') is-invalid @enderror" 
                                        style="direction: rtl;"
-                                       placeholder="مثال: کویت / سعودی عرب"
+                                       placeholder="Enter Urdu country name (optional)"
                                        value="{{ old('name_ur') }}">
                                 <span class="position-absolute text-info" style="left: 14px; top: 50%; transform: translateY(-50%); pointer-events: none;">
                                     <i class="bx bx-font fs-5"></i>
@@ -122,8 +122,8 @@
                         <div class="col-12 col-md-6">
                             <label for="is_active" class="form-label fw-semibold">Status</label>
                             <select name="is_active" id="is_active" class="form-select">
-                                <option value="1" {{ old('is_active', '1') == '1' ? 'selected' : '' }}>Active (مفعل)</option>
-                                <option value="0" {{ old('is_active', '1') == '0' ? 'selected' : '' }}>Inactive (غير مفعل)</option>
+                                <option value="1" {{ old('is_active', '1') == '1' ? 'selected' : '' }}>Active</option>
+                                <option value="0" {{ old('is_active', '1') == '0' ? 'selected' : '' }}>Inactive</option>
                             </select>
                         </div>
                     </div>

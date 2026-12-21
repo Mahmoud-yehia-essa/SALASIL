@@ -482,7 +482,7 @@ html.light-theme .shipment-sub-card .border-top {
                 {{-- Mandatory Offered Price to Driver Input Field --}}
                 <div class="col-12 col-md-5">
                     <label class="form-label text-warning fw-bold">
-                        <i class="bx bx-money me-1"></i>Offered Price to Driver (KWD) / السعر المعروض للسائق <span class="text-danger">*</span>
+                        <i class="bx bx-money me-1"></i>Offered Price to Driver (KWD) <span class="text-danger">*</span>
                     </label>
                     <div class="input-group">
                         <span class="input-group-text bg-dark border-secondary text-warning fw-bold">KWD</span>
