@@ -226,12 +226,36 @@ class PaymentController extends Controller
      */
     public function ChangeStatusAjax(Request $request)
     {
-        $payment = Payment::findOrFail($request->payment_id);
+        $payment = Payment::with('invoice')->findOrFail($request->payment_id);
+        $prevStatus = strtolower((string) $payment->status);
         $payment->status  = $request->status;
         $payment->paid_at = ($request->status === 'completed' && !$payment->paid_at) ? now() : $payment->paid_at;
         $payment->save();
 
         $this->syncInvoiceStatus($payment->invoice_id);
+
+        $targetUserId = $payment->user_id ?: optional($payment->invoice)->user_id;
+        if ($prevStatus !== strtolower((string) $payment->status) && $targetUserId) {
+            try {
+                $payUser = User::find($targetUserId);
+                if ($payUser) {
+                    $amtFmt = number_format((float) $payment->amount, 3);
+                    $statusLabel = ucfirst(str_replace('_', ' ', (string) $payment->status));
+                    $payUser->notify(new \App\Notifications\CustomerActivityNotification([
+                        'type'         => 'payment',
+                        'title'        => "Payment {$statusLabel} · {$amtFmt} KWD",
+                        'body'         => "Your payment of {$amtFmt} KWD has been marked as {$statusLabel}.",
+                        'reference_id' => 'PAY-' . $payment->id,
+                        'action_route' => '/invoices_screen',
+                        'metadata'     => [
+                            'payment_id' => $payment->id,
+                            'invoice_id' => $payment->invoice_id,
+                            'status'     => $payment->status,
+                        ],
+                    ]));
+                }
+            } catch (\Throwable $e) {}
+        }
 
         return response()->json([
             'status'  => 'success',

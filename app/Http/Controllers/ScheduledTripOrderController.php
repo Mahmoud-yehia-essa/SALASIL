@@ -1076,6 +1076,29 @@ HTML;
             \App\Services\OrderFinancialSettlementService::syncOrderStatusFinancials($order, (string) $order->status, $previousStatus);
         }
 
+        if ($previousStatus !== strtolower((string) $order->status) && $order->customer_id) {
+            try {
+                $cust = User::find($order->customer_id);
+                if ($cust) {
+                    $ordCode = $order->order_number ?: ('STO-' . $order->id);
+                    $statusLabel = ucfirst(str_replace('_', ' ', (string) $order->status));
+                    $cust->notify(new \App\Notifications\CustomerActivityNotification([
+                        'type'         => 'order',
+                        'title'        => "Order Status Updated · #{$ordCode}",
+                        'body'         => "Your order #{$ordCode} status has been updated to: {$statusLabel}.",
+                        'reference_id' => $ordCode,
+                        'action_route' => '/order_tracking_screen',
+                        'metadata'     => [
+                            'order_id'     => $order->id,
+                            'order_number' => $ordCode,
+                            'stage'        => strtolower((string) $order->status),
+                            'status'       => strtolower((string) $order->status),
+                        ],
+                    ]));
+                }
+            } catch (\Throwable $ignoreCustStatusNotif) {}
+        }
+
         return response()->json([
             'status'  => 'success',
             'message' => 'Scheduled Trip Order #' . ($order->order_number ?: $order->id) . ' status updated to ' . ucfirst($order->status)

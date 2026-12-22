@@ -215,8 +215,28 @@ class ShipmentTrackingController extends Controller
                 $shipment->status = 'delivered';
                 $shipment->save();
             } elseif (in_array(strtolower($status), ['in_transit', 'في الطريق', 'picked_up'])) {
-                $shipment->status = 'approved';
+                $shipment->status = 'in_transit';
                 $shipment->save();
+            }
+
+            if ($shipment->customer_id) {
+                try {
+                    $cust = \App\Models\User::find($shipment->customer_id);
+                    if ($cust) {
+                        $code = $shipment->tracking_number ?: ('SHP-' . $shipment->id);
+                        $cust->notify(new \App\Notifications\CustomerActivityNotification([
+                            'type'         => 'order',
+                            'title'        => "Shipment Tracking Update · #{$code}",
+                            'body'         => ($desc ? "{$status} — {$desc}" : "Shipment #{$code} updated to: {$status}."),
+                            'reference_id' => $code,
+                            'action_route' => '/orders_screen',
+                            'metadata'     => [
+                                'shipment_id' => $shipment->id,
+                                'status'      => $status,
+                            ],
+                        ]));
+                    }
+                } catch (\Throwable $e) {}
             }
         }
 

@@ -134,8 +134,31 @@ class InvoiceController extends Controller
     public function ChangeStatusAjax(Request $request)
     {
         $invoice = Invoice::findOrFail($request->invoice_id);
+        $prevStatus = strtolower((string) $invoice->status);
         $invoice->status = $request->status;
         $invoice->save();
+
+        if ($prevStatus !== strtolower((string) $invoice->status) && $invoice->user_id) {
+            try {
+                $invUser = User::find($invoice->user_id);
+                if ($invUser) {
+                    $invNo = $invoice->invoice_number ?: ('INV-' . $invoice->id);
+                    $statusLabel = ucfirst(str_replace('_', ' ', (string) $invoice->status));
+                    $invUser->notify(new \App\Notifications\CustomerActivityNotification([
+                        'type'         => 'invoice',
+                        'title'        => "Invoice Status Updated · #{$invNo}",
+                        'body'         => "Invoice #{$invNo} status has been updated to {$statusLabel}.",
+                        'reference_id' => $invNo,
+                        'action_route' => '/invoices_screen',
+                        'metadata'     => [
+                            'invoice_id'     => $invoice->id,
+                            'invoice_number' => $invNo,
+                            'status'         => $invoice->status,
+                        ],
+                    ]));
+                }
+            } catch (\Throwable $e) {}
+        }
 
         return response()->json([
             'status'  => 'success',

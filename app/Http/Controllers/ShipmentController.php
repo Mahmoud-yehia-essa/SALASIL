@@ -551,8 +551,30 @@ class ShipmentController extends Controller
         ]);
 
         $shipment = Shipment::findOrFail($request->shipment_id);
+        $prevStatus = strtolower((string) $shipment->status);
         $shipment->status = $request->status;
         $shipment->save();
+
+        if ($prevStatus !== strtolower((string) $shipment->status) && $shipment->customer_id) {
+            try {
+                $cust = \App\Models\User::find($shipment->customer_id);
+                if ($cust) {
+                    $code = $shipment->tracking_number ?: ('SHP-' . $shipment->id);
+                    $label = ucfirst(str_replace('_', ' ', (string) $shipment->status));
+                    $cust->notify(new \App\Notifications\CustomerActivityNotification([
+                        'type'         => 'order',
+                        'title'        => "Shipment Status Updated · #{$code}",
+                        'body'         => "Your shipment #{$code} status has been updated to {$label}.",
+                        'reference_id' => $code,
+                        'action_route' => '/orders_screen',
+                        'metadata'     => [
+                            'shipment_id' => $shipment->id,
+                            'status'      => $shipment->status,
+                        ],
+                    ]));
+                }
+            } catch (\Throwable $e) {}
+        }
 
         return response()->json([
             'status'  => 'success',

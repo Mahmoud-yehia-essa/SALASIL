@@ -167,6 +167,27 @@ class ShipmentInvitationController extends Controller
             'driverTruck.truckType'
         ]);
 
+        try {
+            $targetDriver = User::find($invitation->driver_id);
+            if ($targetDriver) {
+                $shipment = $invitation->shipment;
+                $code = $shipment ? ($shipment->tracking_number ?: ('SHP-' . $shipment->id)) : ('SHP-' . $invitation->shipment_id);
+                $priceStr = number_format((float) $invitation->offered_price, 0);
+
+                $targetDriver->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => 'order',
+                    'title'        => "New Shipment Invitation · #{$code}",
+                    'body'         => "You are invited to haul shipment #{$code} · Offered payout: {$priceStr} KWD.",
+                    'reference_id' => $code,
+                    'action_route' => '/driver_trip_requests_screen',
+                    'metadata'     => [
+                        'invitation_id' => $invitation->id,
+                        'shipment_id'   => $invitation->shipment_id,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $e) {}
+
         return response()->json([
             'status'  => true,
             'message' => 'Invitation sent to driver successfully',

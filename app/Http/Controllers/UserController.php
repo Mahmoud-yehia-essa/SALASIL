@@ -440,13 +440,17 @@ $user->save();
         }
 
         try {
-            if ($prevStatus !== 'active' && $user->status === 'active') {
-                app(\App\Services\BrevoMailerService::class)->sendAccountApprovedEmail($user);
-            }
+            $this->dispatchAccountStatusNotification($user, $prevStatus);
             if (!$wasVerified && $user->is_verified) {
                 $user->notify(new \App\Notifications\CustomerActivityNotification([
                     'title'        => 'Account Verified',
+                    'title_en'     => 'Account Verified',
+                    'title_ar'     => 'تم توثيق حسابك رسمياً',
+                    'title_ur'     => 'آپ کا اکاؤنٹ تصدیق شدہ ہو گیا ہے',
                     'body'         => 'Congratulations! Your profile has been officially verified by Salasil Logistics.',
+                    'body_en'      => 'Congratulations! Your profile has been officially verified by Salasil Logistics.',
+                    'body_ar'      => 'تهانينا! تم توثيق ملفك الشخصي رسمياً من قِبل إدارة سلاسل للخدمات اللوجستية.',
+                    'body_ur'      => 'مبارک ہو! سلاسل لاجسٹکس کی جانب سے آپ کے پروفائل کی باضابطہ تصدیق کر دی گئی ہے۔',
                     'type'         => 'system',
                     'reference_id' => 'VERIFIED-' . $user->id,
                     'action_route' => '/personal_information_screen',
@@ -456,9 +460,15 @@ $user->save();
                 $diff = (float) $user->credit - $prevCredit;
                 $user->notify(new \App\Notifications\CustomerActivityNotification([
                     'title'        => 'Wallet Credited',
+                    'title_en'     => 'Wallet Credited · +' . number_format($diff, 3) . ' KWD',
+                    'title_ar'     => 'تم شحن محفظتك · +' . number_format($diff, 3) . ' د.ك',
+                    'title_ur'     => 'والٹ میں رقم جمع · +' . number_format($diff, 3) . ' د.ك',
                     'body'         => 'An amount of ' . number_format($diff, 3) . ' KWD has been added to your balance by Salasil administration.',
+                    'body_en'      => 'An amount of ' . number_format($diff, 3) . ' KWD has been added to your balance by Salasil administration.',
+                    'body_ar'      => 'تمت إضافة مبلغ ' . number_format($diff, 3) . ' د.ك إلى رصيد محفظتك من قِبل إدارة سلاسل.',
+                    'body_ur'      => 'سلاسل انتظامیہ کی جانب سے آپ کے والٹ میں ' . number_format($diff, 3) . ' د.ك شامل کر دیے گئے ہیں۔',
                     'type'         => 'payment',
-                    'reference_id' => 'CREDIT-' . $user->id,
+                    'reference_id' => 'CREDIT-' . $user->id . '-' . time(),
                     'action_route' => '/profile_screen',
                 ]));
             }
@@ -621,11 +631,7 @@ $user->save();
         $user->status = $status;
         $user->save();
 
-        if ($prevStatus !== 'active' && $user->status === 'active') {
-            try {
-                app(\App\Services\BrevoMailerService::class)->sendAccountApprovedEmail($user);
-            } catch (\Throwable $ignoreBrevoAjax) {}
-        }
+        $this->dispatchAccountStatusNotification($user, $prevStatus);
 
         return response()->json([
             'status' => 'success',
@@ -643,11 +649,7 @@ $user->save();
         $user->status = ($user->status === 'active') ? 'inactive' : 'active';
         $user->save();
 
-        if ($prevStatus !== 'active' && $user->status === 'active') {
-            try {
-                app(\App\Services\BrevoMailerService::class)->sendAccountApprovedEmail($user);
-            } catch (\Throwable $ignoreBrevoToggle) {}
-        }
+        $this->dispatchAccountStatusNotification($user, $prevStatus);
 
         $statusMsg = ($user->status === 'active') ? 'Client Activated Successfully!' : 'Client Deactivated Successfully!';
 
@@ -695,16 +697,29 @@ $user->save();
             if ($user->is_verified) {
                 $user->notify(new \App\Notifications\CustomerActivityNotification([
                     'title'        => 'Account Verified',
+                    'title_en'     => 'Account Verified',
+                    'title_ar'     => 'تم توثيق الحساب رسمياً',
+                    'title_ur'     => 'اکاؤنٹ کی تصدیق ہو گئی',
                     'body'         => 'Congratulations! Your profile has been officially verified by Salasil Logistics.',
+                    'body_en'      => 'Congratulations! Your profile has been officially verified by Salasil Logistics.',
+                    'body_ar'      => 'تهانينا! تم توثيق ملفك الشخصي رسمياً من قِبل إدارة سلاسل للخدمات اللوجستية.',
+                    'body_ur'      => 'مبارک ہو! سلاسل لاجسٹکس کی جانب سے آپ کے پروفائل کی باضابطہ تصدیق کر دی گئی ہے۔',
                     'type'         => 'system',
                     'reference_id' => 'VERIFIED-' . $user->id,
                     'action_route' => '/personal_information_screen',
                 ]));
             }
             if ($request->filled('credit') && (float) $request->credit > 0) {
+                $fmtAmt = number_format((float) $request->credit, 3);
                 $user->notify(new \App\Notifications\CustomerActivityNotification([
                     'title'        => 'Wallet Credited',
-                    'body'         => 'An amount of ' . number_format((float)$request->credit, 3) . ' KWD has been added to your credit balance by Salasil administration.',
+                    'title_en'     => 'Wallet Credited',
+                    'title_ar'     => 'تم شحن رصيد المحفظة',
+                    'title_ur'     => 'والٹ میں رقم شامل کر دی گئی',
+                    'body'         => "An amount of {$fmtAmt} KWD has been added to your credit balance by Salasil administration.",
+                    'body_en'      => "An amount of {$fmtAmt} KWD has been added to your credit balance by Salasil administration.",
+                    'body_ar'      => "تمت إضافة مبلغ {$fmtAmt} د.ك إلى رصيد محفظتك من قِبل إدارة سلاسل.",
+                    'body_ur'      => "سلاسل انتظامیہ کی جانب سے آپ کے والٹ بیلنس میں {$fmtAmt} KWD شامل کر دیے گئے ہیں۔",
                     'type'         => 'payment',
                     'reference_id' => 'CREDIT-' . $user->id,
                     'action_route' => '/profile_screen',
@@ -1042,5 +1057,107 @@ $user->save();
             'status'  => true,
             'message' => "Custom document requirement '{$docName}' removed successfully.",
         ]);
+    }
+
+    /**
+     * Dispatch in-app Bell + external Firebase FCM Push Notification (+ approval email on activation)
+     * whenever an account's status changes (pending -> active, active -> inactive/banned, etc.).
+     */
+    private function dispatchAccountStatusNotification(User $user, string $prevStatus): void
+    {
+        $newStatus = strtolower(trim((string) $user->status));
+        $oldStatus = strtolower(trim($prevStatus));
+
+        if ($newStatus === '' || $newStatus === $oldStatus) {
+            return;
+        }
+
+        $isDriver = ($user->role === 'driver');
+        $firstName = trim((string) ($user->fname ?? ''));
+
+        try {
+            if ($newStatus === 'active') {
+                $titleEn = $isDriver
+                    ? 'Captain Account Activated!'
+                    : 'Account Activated — Welcome to Salasil!';
+                $titleAr = $isDriver
+                    ? 'تم تفعيل حسابك ككابتن في سلاسل!'
+                    : 'تم تفعيل حسابك بنجاح — أهلاً بك في سلاسل!';
+                $titleUr = $isDriver
+                    ? 'آپ کا کیپٹن اکاؤنٹ فعال کر دیا گیا ہے!'
+                    : 'آپ کا اکاؤنٹ فعال ہو گیا ہے — سلاسل میں خوش آمدید!';
+
+                $greetEn = $firstName !== '' ? "Congratulations {$firstName}! " : 'Congratulations! ';
+                $greetAr = $firstName !== '' ? "تهانينا {$firstName}! " : 'تهانينا! ';
+                $greetUr = $firstName !== '' ? "مبارک ہو {$firstName}! " : 'مبارک ہو! ';
+
+                $bodyEn = $isDriver
+                    ? "{$greetEn}Your driver account has been approved by Salasil Administration. You can now receive and accept trip requests."
+                    : "{$greetEn}Your account has been reviewed and activated by Salasil Administration. You can now book and track shipments.";
+                $bodyAr = $isDriver
+                    ? "{$greetAr}تمت الموافقة على حسابك وتفعيله من قِبل إدارة سلاسل. يمكنك الآن استقبال وقبول طلبات الرحلات مباشرة."
+                    : "{$greetAr}تمت مراجعة حسابك وتفعيله بنجاح من قِبل إدارة سلاسل. يمكنك الآن حجز الرحلات وتتبع شحناتك.";
+                $bodyUr = $isDriver
+                    ? "{$greetUr}سلاسل انتظامیہ نے آپ کا ڈرائیور اکاؤنٹ منظور اور فعال کر دیا ہے۔ اب آپ ٹرپ کی درخواستیں قبول کر سکتے ہیں۔"
+                    : "{$greetUr}سلاسل انتظامیہ نے آپ کا اکاؤنٹ فعال کر دیا ہے۔ اب آپ شپمنٹس بک اور ٹریک کر سکتے ہیں۔";
+
+                $user->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => 'system',
+                    'title'        => $titleEn,
+                    'title_en'     => $titleEn,
+                    'title_ar'     => $titleAr,
+                    'title_ur'     => $titleUr,
+                    'body'         => $bodyEn,
+                    'body_en'      => $bodyEn,
+                    'body_ar'      => $bodyAr,
+                    'body_ur'      => $bodyUr,
+                    'reference_id' => 'ACTIVATE-' . $user->id . '-' . time(),
+                    'action_route' => '/home_screen',
+                    'metadata'     => [
+                        'event'          => 'account_activated',
+                        'account_status' => 'active',
+                        'user_id'        => $user->id,
+                        'role'           => $user->role,
+                    ],
+                ]));
+
+                $approvedUser = clone $user;
+                app()->terminating(function () use ($approvedUser) {
+                    try {
+                        app(\App\Services\BrevoMailerService::class)->sendAccountApprovedEmail($approvedUser, $approvedUser->locale);
+                    } catch (\Throwable $ignoreMail) {}
+                });
+            } elseif (in_array($newStatus, ['inactive', 'banned'], true)) {
+                $isBanned = ($newStatus === 'banned');
+                $titleEn = $isBanned ? 'Account Suspended' : 'Account Deactivated';
+                $titleAr = $isBanned ? 'تم إيقاف الحساب مؤقتاً' : 'تم تعطيل الحساب';
+                $titleUr = $isBanned ? 'اکاؤنٹ معطل کر دیا گیا' : 'اکاؤنٹ غیر فعال کر دیا گیا';
+
+                $bodyEn = 'Your Salasil account status has been updated by administration. Please contact support for assistance.';
+                $bodyAr = 'تم تحديث حالة حسابك في سلاسل من قِبل الإدارة. يرجى التواصل مع الدعم الفني للمساعدة.';
+                $bodyUr = 'انتظامیہ کی جانب سے آپ کے سلاسل اکاؤنٹ کی حیثیت اپ ڈیٹ کی گئی ہے۔ مدد کے لیے سپورٹ سے رابطہ کریں۔';
+
+                $user->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => 'system',
+                    'title'        => $titleEn,
+                    'title_en'     => $titleEn,
+                    'title_ar'     => $titleAr,
+                    'title_ur'     => $titleUr,
+                    'body'         => $bodyEn,
+                    'body_en'      => $bodyEn,
+                    'body_ar'      => $bodyAr,
+                    'body_ur'      => $bodyUr,
+                    'reference_id' => 'STATUS-' . $user->id . '-' . time(),
+                    'action_route' => '/notifications_screen',
+                    'metadata'     => [
+                        'event'          => 'account_' . $newStatus,
+                        'account_status' => $newStatus,
+                        'user_id'        => $user->id,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Account status notification warning: ' . $e->getMessage());
+        }
     }
 }

@@ -88,8 +88,30 @@ class SupportTicketController extends Controller
     public function ChangeStatusAjax(Request $request)
     {
         $ticket = SupportTicket::findOrFail($request->id);
+        $prevStatus = strtolower((string) $ticket->status);
         $ticket->status = $request->status;
         $ticket->save();
+
+        if ($prevStatus !== strtolower((string) $ticket->status) && $ticket->user_id) {
+            try {
+                $ticketUser = \App\Models\User::find($ticket->user_id);
+                if ($ticketUser) {
+                    $statusLabel = ucfirst(str_replace('_', ' ', (string) $ticket->status));
+                    $ticketUser->notify(new \App\Notifications\CustomerActivityNotification([
+                        'type'         => 'support',
+                        'title'        => 'Support Ticket Updated #' . $ticket->ticket_number,
+                        'body'         => 'Your support ticket #' . $ticket->ticket_number . ' status is now: ' . $statusLabel . '.',
+                        'reference_id' => $ticket->ticket_number,
+                        'action_route' => '/my_support_tickets_screen',
+                        'metadata'     => [
+                            'ticket_id'     => $ticket->id,
+                            'ticket_number' => $ticket->ticket_number,
+                            'status'        => $ticket->status,
+                        ],
+                    ]));
+                }
+            } catch (\Throwable $e) {}
+        }
 
         return response()->json([
             'status' => true,

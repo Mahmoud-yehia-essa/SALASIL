@@ -202,6 +202,32 @@ class ScheduledTripInvitationController extends Controller
             'driverTruck.truckType'
         ]);
 
+        try {
+            $targetDriver = User::find($invitation->driver_id);
+            if ($targetDriver) {
+                $trip = $invitation->scheduledTrip;
+                $ord = $invitation->scheduledTripOrder;
+                $origEn = optional(optional($trip)->route)->originCity->name_en ?? 'Origin';
+                $destEn = optional(optional($trip)->route)->destinationCity->name_en ?? 'Destination';
+                $code = $ord ? ($ord->order_number ?: ('STO-' . $ord->id)) : ('TRP-' . $invitation->scheduled_trip_id);
+                $priceStr = number_format((float) $invitation->offered_price, 0);
+
+                $targetDriver->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => 'order',
+                    'title'        => "New Trip Invitation · #{$code}",
+                    'body'         => "You are invited to execute trip #{$code} ({$origEn} → {$destEn}) · Payout: {$priceStr} KWD.",
+                    'reference_id' => $code,
+                    'action_route' => '/trip_request_details_screen',
+                    'metadata'     => [
+                        'invitation_id' => $invitation->id,
+                        'request_id'    => 'inv_' . $invitation->id,
+                        'order_id'      => $invitation->scheduled_trip_order_id,
+                        'trip_id'       => $invitation->scheduled_trip_id,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $e) {}
+
         return response()->json([
             'status'  => true,
             'message' => 'Invitation sent to driver successfully for scheduled trip order',
