@@ -18,7 +18,17 @@ class AdminDriverDocumentController extends Controller
     {
         DriverSharedDocumentService::ensureTable();
 
-        $query = DriverSharedDocument::with(['driver.driverProfile', 'order', 'sender'])->latest();
+        $excludeCompanyCopies = function ($q) {
+            if (\Illuminate\Support\Facades\Schema::hasColumn('driver_shared_documents', 'is_company_copy')) {
+                $q->where(function ($sq) {
+                    $sq->whereNull('is_company_copy')->orWhere('is_company_copy', 0);
+                });
+            }
+        };
+
+        $query = DriverSharedDocument::with(['driver.driverProfile', 'order', 'sender'])
+            ->where($excludeCompanyCopies)
+            ->latest();
 
         if ($request->filled('driver_id')) {
             $query->where('driver_id', (int) $request->driver_id);
@@ -57,11 +67,11 @@ class AdminDriverDocumentController extends Controller
         $documents = $query->paginate(25)->withQueryString();
 
         $stats = [
-            'total'         => DriverSharedDocument::count(),
-            'admin_sent'    => DriverSharedDocument::where('sender_role', 'admin')->count(),
-            'customer_sent' => DriverSharedDocument::where('sender_role', 'customer')->count(),
-            'seen'          => DriverSharedDocument::whereNotNull('seen_at')->count(),
-            'unread'        => DriverSharedDocument::whereNull('seen_at')->count(),
+            'total'         => DriverSharedDocument::where($excludeCompanyCopies)->count(),
+            'admin_sent'    => DriverSharedDocument::where($excludeCompanyCopies)->where('sender_role', 'admin')->count(),
+            'customer_sent' => DriverSharedDocument::where($excludeCompanyCopies)->where('sender_role', 'customer')->count(),
+            'seen'          => DriverSharedDocument::where($excludeCompanyCopies)->whereNotNull('seen_at')->count(),
+            'unread'        => DriverSharedDocument::where($excludeCompanyCopies)->whereNull('seen_at')->count(),
         ];
 
         $drivers = User::where('role', 'driver')
@@ -165,6 +175,7 @@ class AdminDriverDocumentController extends Controller
                     $ord->save();
                 }
             }
+            DriverSharedDocument::where('doc_uid', $docUid)->where('id', '!=', $row->id)->delete();
             $row->delete();
         }
 

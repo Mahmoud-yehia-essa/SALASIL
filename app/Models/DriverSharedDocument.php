@@ -14,9 +14,10 @@ class DriverSharedDocument extends Model
     protected $guarded = [];
 
     protected $casts = [
-        'is_required'  => 'boolean',
-        'seen_at'      => 'datetime',
-        'seen_by_json' => 'array',
+        'is_required'     => 'boolean',
+        'is_company_copy' => 'boolean',
+        'seen_at'         => 'datetime',
+        'seen_by_json'    => 'array',
     ];
 
     public function driver()

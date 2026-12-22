@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\DriverProfile;
 use App\Models\DriverSharedDocument;
 use App\Models\ScheduledTripDriverInvitation;
 use App\Models\ScheduledTripOrder;
@@ -21,31 +22,62 @@ class DriverSharedDocumentService
     public static function ensureTable(): bool
     {
         try {
-            if (Schema::hasTable('driver_shared_documents')) {
+            if (!Schema::hasTable('driver_shared_documents')) {
+                Schema::create('driver_shared_documents', function (Blueprint $table) {
+                    $table->id();
+                    $table->string('doc_uid', 64)->index();
+                    $table->unsignedBigInteger('driver_id')->nullable()->index();
+                    $table->unsignedBigInteger('scheduled_trip_order_id')->nullable()->index();
+                    $table->unsignedBigInteger('scheduled_trip_id')->nullable()->index();
+                    $table->string('sender_role', 24)->default('customer')->index();
+                    $table->unsignedBigInteger('sender_id')->nullable();
+                    $table->string('sender_name')->nullable();
+                    $table->string('title');
+                    $table->text('note')->nullable();
+                    $table->string('file_name');
+                    $table->string('original_name')->nullable();
+                    $table->string('file_path');
+                    $table->string('file_size', 64)->nullable();
+                    $table->string('file_type', 32)->nullable();
+                    $table->boolean('is_required')->default(false);
+                    $table->boolean('is_company_copy')->default(false)->index();
+                    $table->unsignedBigInteger('assigned_driver_id')->nullable();
+                    $table->string('assigned_driver_name')->nullable();
+                    $table->string('assigned_driver_code', 64)->nullable();
+                    $table->timestamp('seen_at')->nullable();
+                    $table->json('seen_by_json')->nullable();
+                    $table->timestamps();
+                });
                 return true;
             }
 
-            Schema::create('driver_shared_documents', function (Blueprint $table) {
-                $table->id();
-                $table->string('doc_uid', 64)->index();
-                $table->unsignedBigInteger('driver_id')->nullable()->index();
-                $table->unsignedBigInteger('scheduled_trip_order_id')->nullable()->index();
-                $table->unsignedBigInteger('scheduled_trip_id')->nullable()->index();
-                $table->string('sender_role', 24)->default('customer')->index();
-                $table->unsignedBigInteger('sender_id')->nullable();
-                $table->string('sender_name')->nullable();
-                $table->string('title');
-                $table->text('note')->nullable();
-                $table->string('file_name');
-                $table->string('original_name')->nullable();
-                $table->string('file_path');
-                $table->string('file_size', 64)->nullable();
-                $table->string('file_type', 32)->nullable();
-                $table->boolean('is_required')->default(false);
-                $table->timestamp('seen_at')->nullable();
-                $table->json('seen_by_json')->nullable();
-                $table->timestamps();
-            });
+            // Self-heal company monitoring columns if table already existed from earlier migration
+            $needsCompanyCopy = !Schema::hasColumn('driver_shared_documents', 'is_company_copy');
+            $needsAssignedId = !Schema::hasColumn('driver_shared_documents', 'assigned_driver_id');
+            $needsAssignedName = !Schema::hasColumn('driver_shared_documents', 'assigned_driver_name');
+            $needsAssignedCode = !Schema::hasColumn('driver_shared_documents', 'assigned_driver_code');
+
+            if ($needsCompanyCopy || $needsAssignedId || $needsAssignedName || $needsAssignedCode) {
+                Schema::table('driver_shared_documents', function (Blueprint $table) use (
+                    $needsCompanyCopy,
+                    $needsAssignedId,
+                    $needsAssignedName,
+                    $needsAssignedCode
+                ) {
+                    if ($needsCompanyCopy) {
+                        $table->boolean('is_company_copy')->default(false)->index();
+                    }
+                    if ($needsAssignedId) {
+                        $table->unsignedBigInteger('assigned_driver_id')->nullable();
+                    }
+                    if ($needsAssignedName) {
+                        $table->string('assigned_driver_name')->nullable();
+                    }
+                    if ($needsAssignedCode) {
+                        $table->string('assigned_driver_code', 64)->nullable();
+                    }
+                });
+            }
 
             return true;
         } catch (\Throwable $e) {
@@ -218,6 +250,15 @@ class DriverSharedDocumentService
             return [];
         }
 
+        $allowedViewerIds = null;
+        if ($viewerDriverId !== null && $viewerDriverId > 0) {
+            $allowedViewerIds = [$viewerDriverId];
+            $companySubIds = TransportCompanyService::getCompanyDriverIds($viewerDriverId);
+            if (!empty($companySubIds)) {
+                $allowedViewerIds = array_values(array_unique(array_merge($allowedViewerIds, $companySubIds)));
+            }
+        }
+
         $out = [];
         foreach (array_values($rawDocs) as $idx => $doc) {
             if (!is_array($doc)) {
@@ -225,12 +266,11 @@ class DriverSharedDocumentService
             }
             $normalized = self::normalizeOrderDocumentEntry($doc, $order, $idx, $viewerDriverId);
 
-            // If filtering for a specific driver, skip documents explicitly targeted ONLY to another truck/driver
+            // If filtering for a specific driver/company, skip documents explicitly targeted ONLY to an unrelated driver
             if (
-                $viewerDriverId !== null
-                && $viewerDriverId > 0
+                $allowedViewerIds !== null
                 && !empty($normalized['target_driver_id'])
-                && (int) $normalized['target_driver_id'] !== $viewerDriverId
+                && !in_array((int) $normalized['target_driver_id'], $allowedViewerIds, true)
             ) {
                 continue;
             }
@@ -426,6 +466,9 @@ class DriverSharedDocumentService
             self::notifyDriverOfDocument($rDriverId, $normalized, $order);
         }
 
+        // Mirror monitoring copy & send dedicated notification to any parent Transport Company of the recipient driver(s)
+        self::mirrorAndNotifyParentCompaniesForDrivers($recipientIds, $normalized, $order);
+
         return [
             'document'              => $normalized,
             'notified_driver_ids'   => $recipientIds,
@@ -496,6 +539,7 @@ class DriverSharedDocumentService
         ], null, 0, $driverId);
 
         self::notifyDriverOfDocument($driverId, $normalized, null);
+        self::mirrorAndNotifyParentCompaniesForDrivers([$driverId], $normalized, null);
 
         return [
             'document'               => $normalized,
@@ -545,7 +589,16 @@ class DriverSharedDocumentService
             $count = count($docs);
             if ($count === 1) {
                 self::notifyDriverOfDocument($driverId, $docs[0], $order);
+                self::mirrorAndNotifyParentCompaniesForDrivers([$driverId], $docs[0], $order);
                 return;
+            }
+
+            foreach ($docs as $singleDoc) {
+                self::mirrorAndNotifyParentCompaniesForDrivers([$driverId], $singleDoc, $order, true);
+            }
+            $parentCompIdForBatch = self::resolveParentTransportCompanyId($driverId, $order);
+            if ($parentCompIdForBatch) {
+                self::notifyTransportCompanyOfBatchOrderDocuments($parentCompIdForBatch, $driverId, $count, $order);
             }
 
             $orderCode = $order->order_number ?: ('STO-' . $order->id);
@@ -693,7 +746,382 @@ class DriverSharedDocumentService
     }
 
     /**
-     * Aggregate all shared documents (from Customer orders + from Administration) for a driver.
+     * Resolve the parent Transport Company user_id if $driverId is a company-employed driver.
+     */
+    public static function resolveParentTransportCompanyId(
+        int $driverId,
+        ?ScheduledTripOrder $order = null
+    ): ?int {
+        if ($driverId <= 0) {
+            return null;
+        }
+
+        try {
+            TransportCompanyService::ensureSchema();
+
+            $profile = DriverProfile::where('user_id', $driverId)->first();
+            if ($profile && !empty($profile->parent_company_id)) {
+                $parentId = (int) $profile->parent_company_id;
+                if ($parentId > 0 && $parentId !== $driverId) {
+                    return $parentId;
+                }
+            }
+
+            if ($order && Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id')) {
+                $tcId = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                    ->where('driver_id', $driverId)
+                    ->whereNotNull('transport_company_id')
+                    ->value('transport_company_id');
+                if ($tcId && (int) $tcId > 0 && (int) $tcId !== $driverId) {
+                    return (int) $tcId;
+                }
+            }
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Return compact driver display metadata (id, name, login code) for company notifications & cards.
+     */
+    private static function resolveDriverBriefInfo(int $driverId): array
+    {
+        $u = User::find($driverId);
+        if (!$u) {
+            return [
+                'id'   => $driverId,
+                'name' => 'Driver #' . $driverId,
+                'code' => null,
+            ];
+        }
+
+        $name = trim(($u->fname ?? '') . ' ' . ($u->lname ?? ''));
+        if ($name === '') {
+            $name = $u->client_code ?: ('Driver #' . $driverId);
+        }
+
+        return [
+            'id'   => (int) $u->id,
+            'name' => $name,
+            'code' => !empty($u->client_code) ? trim((string) $u->client_code) : null,
+        ];
+    }
+
+    /**
+     * When a document is sent to one or more drivers, mirror a monitoring copy into each driver's
+     * parent Transport Company account and send a dedicated trilingual notification to that company.
+     */
+    public static function mirrorAndNotifyParentCompaniesForDrivers(
+        array $driverIds,
+        array $docEntry,
+        ?ScheduledTripOrder $order = null,
+        bool $silentNotification = false
+    ): void {
+        if (empty($driverIds)) {
+            return;
+        }
+
+        try {
+            $groupedByCompany = [];
+            foreach (array_unique(array_map('intval', $driverIds)) as $dId) {
+                if ($dId <= 0) {
+                    continue;
+                }
+                $compId = self::resolveParentTransportCompanyId($dId, $order);
+                if ($compId !== null && $compId > 0 && $compId !== $dId) {
+                    $groupedByCompany[$compId][$dId] = self::resolveDriverBriefInfo($dId);
+                }
+            }
+
+            if (empty($groupedByCompany)) {
+                return;
+            }
+
+            $docUid = trim((string) ($docEntry['doc_id'] ?? ''));
+            if ($docUid === '') {
+                return;
+            }
+
+            foreach ($groupedByCompany as $companyId => $driversMap) {
+                $driversList = array_values($driversMap);
+                $firstDriverId = (int) ($driversList[0]['id'] ?? 0);
+                $combinedNames = implode('، ', array_filter(array_map(fn($x) => $x['name'] ?? '', $driversList)));
+                $combinedCodes = implode(', ', array_filter(array_map(fn($x) => $x['code'] ?? '', $driversList)));
+
+                $isNewCompanyCopy = true;
+                if (self::ensureTable()) {
+                    $existingCopy = DriverSharedDocument::where('doc_uid', $docUid)
+                        ->where('driver_id', $companyId)
+                        ->first();
+
+                    if (!$existingCopy) {
+                        DriverSharedDocument::create([
+                            'doc_uid'                 => $docUid,
+                            'driver_id'               => $companyId,
+                            'scheduled_trip_order_id' => $order ? $order->id : null,
+                            'scheduled_trip_id'       => $order ? $order->scheduled_trip_id : null,
+                            'sender_role'             => $docEntry['sender_role'] ?? 'customer',
+                            'sender_id'               => $docEntry['sender_id'] ?? null,
+                            'sender_name'             => $docEntry['sender_name'] ?? null,
+                            'title'                   => $docEntry['title'] ?? 'Document',
+                            'note'                    => $docEntry['note'] ?? null,
+                            'file_name'               => $docEntry['file_name'] ?? '',
+                            'original_name'           => $docEntry['original_name'] ?? ($docEntry['file_name'] ?? ''),
+                            'file_path'               => $docEntry['file_path'] ?? '',
+                            'file_size'               => $docEntry['file_size'] ?? '',
+                            'file_type'               => $docEntry['file_type'] ?? 'pdf',
+                            'is_required'             => (bool) ($docEntry['is_required'] ?? false),
+                            'is_company_copy'         => true,
+                            'assigned_driver_id'      => $firstDriverId > 0 ? $firstDriverId : null,
+                            'assigned_driver_name'    => $combinedNames !== '' ? Str::limit($combinedNames, 240, '') : null,
+                            'assigned_driver_code'    => $combinedCodes !== '' ? Str::limit($combinedCodes, 60, '') : null,
+                            'seen_at'                 => null,
+                        ]);
+                    } else {
+                        $isNewCompanyCopy = false;
+                        $needsSave = false;
+                        $curNames = trim((string) ($existingCopy->assigned_driver_name ?? ''));
+                        foreach ($driversList as $dInfo) {
+                            $singleNm = trim((string) ($dInfo['name'] ?? ''));
+                            if ($singleNm !== '' && !str_contains($curNames, $singleNm)) {
+                                $curNames = $curNames !== '' ? ($curNames . '، ' . $singleNm) : $singleNm;
+                                $needsSave = true;
+                            }
+                        }
+                        if ($needsSave) {
+                            $existingCopy->assigned_driver_name = Str::limit($curNames, 240, '');
+                        }
+                        if (empty($existingCopy->assigned_driver_code) && $combinedCodes !== '') {
+                            $existingCopy->assigned_driver_code = Str::limit($combinedCodes, 60, '');
+                            $needsSave = true;
+                        }
+                        if ($needsSave) {
+                            $existingCopy->save();
+                        }
+                    }
+                }
+
+                if (!$silentNotification && $isNewCompanyCopy) {
+                    self::notifyTransportCompanyOfDriverDocument(
+                        (int) $companyId,
+                        $driversList,
+                        $docEntry,
+                        $order
+                    );
+                }
+            }
+        } catch (\Throwable $e) {
+            // Do not break document upload flow if company mirror fails
+        }
+    }
+
+    /**
+     * Send a dedicated trilingual notification to the parent Transport Company naming the exact driver,
+     * document title, and trip number.
+     */
+    public static function notifyTransportCompanyOfDriverDocument(
+        int $companyId,
+        array $driversList,
+        array $docEntry,
+        ?ScheduledTripOrder $order = null
+    ): void {
+        if ($companyId <= 0 || empty($driversList)) {
+            return;
+        }
+
+        try {
+            $senderRole = strtolower((string) ($docEntry['sender_role'] ?? 'customer'));
+            $isAdmin = $senderRole === 'admin';
+
+            $docTitleEn = (string) ($docEntry['title_en'] ?? $docEntry['title'] ?? 'Document');
+            $docTitleAr = (string) ($docEntry['title_ar'] ?? $docEntry['title'] ?? 'مستند');
+            $docTitleUr = (string) ($docEntry['title_ur'] ?? $docEntry['title'] ?? 'دستاویز');
+
+            $driverNamesAr = implode('، ', array_map(fn($d) => (string) ($d['name'] ?? ''), $driversList));
+            $driverNamesEn = implode(', ', array_map(fn($d) => (string) ($d['name'] ?? ''), $driversList));
+
+            $driverWithCodePartsAr = [];
+            $driverWithCodePartsEn = [];
+            foreach ($driversList as $d) {
+                $nm = (string) ($d['name'] ?? '');
+                $cd = !empty($d['code']) ? ('#' . ltrim((string) $d['code'], '#')) : '';
+                $driverWithCodePartsAr[] = $cd !== '' ? "{$nm} ({$cd})" : $nm;
+                $driverWithCodePartsEn[] = $cd !== '' ? "{$nm} ({$cd})" : $nm;
+            }
+            $driverFullLabelAr = implode('، ', $driverWithCodePartsAr);
+            $driverFullLabelEn = implode(', ', $driverWithCodePartsEn);
+
+            $orderCode = $order ? ($order->order_number ?: ('STO-' . $order->id)) : null;
+            $routeLabels = $order ? self::resolveOrderRouteLabels($order) : ['en' => '', 'ar' => '', 'ur' => ''];
+
+            if ($isAdmin) {
+                $titleEn = "Admin Document for Driver {$driverNamesEn}" . ($orderCode ? " · #{$orderCode}" : '');
+                $titleAr = "مستند إداري مرسل للسائق {$driverNamesAr}" . ($orderCode ? " · #{$orderCode}" : '');
+                $titleUr = "ڈرائیور {$driverNamesEn} کے لیے انتظامی دستاویز" . ($orderCode ? " · #{$orderCode}" : '');
+
+                $bodyEn = "Administration sent \"{$docTitleEn}\" to your driver {$driverFullLabelEn}"
+                    . ($orderCode ? " for trip #{$orderCode}" : '')
+                    . ($routeLabels['en'] ? " ({$routeLabels['en']})" : '')
+                    . '. A copy is attached to your company documents.';
+                $bodyAr = "أرسلت الإدارة مستند «{$docTitleAr}» للسائق «{$driverFullLabelAr}»"
+                    . ($orderCode ? " للرحلة #{$orderCode}" : '')
+                    . ($routeLabels['ar'] ? " ({$routeLabels['ar']})" : '')
+                    . '، وتم إرفاق نسخة في مستندات شركتك للمتابعة.';
+                $bodyUr = "انتظامیہ نے دستاویز \"{$docTitleUr}\" آپ کے ڈرائیور {$driverFullLabelEn} کو"
+                    . ($orderCode ? " ٹرپ #{$orderCode} کے لیے" : '')
+                    . ' بھیجی ہے، اور ایک کاپی آپ کی کمپنی کی دستاویزات میں منسلک کر دی گئی ہے۔';
+            } else {
+                $titleEn = "Customer Document for Driver {$driverNamesEn}" . ($orderCode ? " · #{$orderCode}" : '');
+                $titleAr = "مستند جديد للسائق {$driverNamesAr}" . ($orderCode ? " · #{$orderCode}" : '');
+                $titleUr = "ڈرائیور {$driverNamesEn} کے لیے کسٹمر کی نئی دستاویز" . ($orderCode ? " · #{$orderCode}" : '');
+
+                $bodyEn = "Customer sent \"{$docTitleEn}\" to your driver {$driverFullLabelEn}"
+                    . ($orderCode ? " for trip #{$orderCode}" : '')
+                    . ($routeLabels['en'] ? " ({$routeLabels['en']})" : '')
+                    . '. Attached to your company documents for monitoring.';
+                $bodyAr = "تم إرسال مستند «{$docTitleAr}» من العميل للسائق «{$driverFullLabelAr}»"
+                    . ($orderCode ? " للرحلة #{$orderCode}" : '')
+                    . ($routeLabels['ar'] ? " ({$routeLabels['ar']})" : '')
+                    . '، وتم إرفاق المستند في حساب شركتك للمتابعة.';
+                $bodyUr = "کسٹمر نے دستاویز \"{$docTitleUr}\" آپ کے ڈرائیور {$driverFullLabelEn} کو"
+                    . ($orderCode ? " ٹرپ #{$orderCode} کے لیے" : '')
+                    . ' بھیجی ہے، اور کمپنی اکاؤنٹ میں منسلک کر دی گئی ہے۔';
+            }
+
+            DB::table('notifications')->insert([
+                'id'              => (string) Str::uuid(),
+                'type'            => 'App\\Notifications\\DriverDocumentNotification',
+                'notifiable_type' => 'App\\Models\\User',
+                'notifiable_id'   => $companyId,
+                'data'            => json_encode([
+                    'type'         => 'document',
+                    'sender_role'  => $isAdmin ? 'admin' : 'customer',
+                    'title'        => $titleEn,
+                    'body'         => $bodyEn,
+                    'title_en'     => $titleEn,
+                    'body_en'      => $bodyEn,
+                    'title_ar'     => $titleAr,
+                    'body_ar'      => $bodyAr,
+                    'title_ur'     => $titleUr,
+                    'body_ur'      => $bodyUr,
+                    'reference_id' => $orderCode ?: ($docEntry['doc_id'] ?? null),
+                    'action_route' => '/driver_received_documents_screen',
+                    'metadata'     => [
+                        'doc_id'               => $docEntry['doc_id'] ?? null,
+                        'order_id'             => $order ? $order->id : null,
+                        'order_number'         => $orderCode,
+                        'trip_id'              => $order ? $order->scheduled_trip_id : null,
+                        'sender_role'          => $isAdmin ? 'admin' : 'customer',
+                        'file_url'             => $docEntry['file_url'] ?? null,
+                        'file_type'            => $docEntry['file_type'] ?? null,
+                        'is_company_copy'      => true,
+                        'assigned_driver_id'   => $driversList[0]['id'] ?? null,
+                        'assigned_driver_name' => $driverNamesAr,
+                        'assigned_driver_code' => $driversList[0]['code'] ?? null,
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+                'read_at'         => null,
+                'created_at'      => now(),
+                'updated_at'      => now(),
+            ]);
+        } catch (\Throwable $e) {
+            // Fail gracefully
+        }
+    }
+
+    /**
+     * Batch notification for Transport Company when one of its drivers is assigned to an order
+     * that already has multiple booking-time documents attached.
+     */
+    public static function notifyTransportCompanyOfBatchOrderDocuments(
+        int $companyId,
+        int $driverId,
+        int $count,
+        ScheduledTripOrder $order
+    ): void {
+        if ($companyId <= 0 || $driverId <= 0 || $count <= 0) {
+            return;
+        }
+
+        try {
+            $orderCode = $order->order_number ?: ('STO-' . $order->id);
+
+            // Prevent duplicate batch notifications when multiple fleet drivers accept trucks on the same order
+            $alreadyNotified = DB::table('notifications')
+                ->where('notifiable_id', $companyId)
+                ->where('type', 'App\\Notifications\\DriverDocumentNotification')
+                ->where('created_at', '>=', now()->subMinutes(2))
+                ->where('data', 'like', '%"order_number":"' . $orderCode . '"%')
+                ->where('data', 'like', '%"documents_count":%')
+                ->exists();
+            if ($alreadyNotified) {
+                return;
+            }
+
+            $drv = self::resolveDriverBriefInfo($driverId);
+            $drvName = $drv['name'];
+            $drvFull = !empty($drv['code'])
+                ? ($drvName . ' (#' . ltrim((string) $drv['code'], '#') . ')')
+                : $drvName;
+
+            $routeLabels = self::resolveOrderRouteLabels($order);
+
+            $titleEn = "{$count} Trip Documents for Driver {$drvName} · #{$orderCode}";
+            $titleAr = "{$count} مستندات مرفقة للسائق {$drvName} · #{$orderCode}";
+            $titleUr = "ڈرائیور {$drvName} کے ٹرپ کے لیے {$count} دستاویزات · #{$orderCode}";
+
+            $bodyEn = "Customer attached {$count} documents for driver {$drvFull} on trip #{$orderCode}"
+                . ($routeLabels['en'] ? " ({$routeLabels['en']})" : '')
+                . '. Copies are available in your company documents.';
+            $bodyAr = "أرفق العميل {$count} مستندات للسائق «{$drvFull}» للرحلة #{$orderCode}"
+                . ($routeLabels['ar'] ? " ({$routeLabels['ar']})" : '')
+                . '، وتم إرفاقها في مستندات شركتك للمتابعة.';
+            $bodyUr = "کسٹمر نے ٹرپ #{$orderCode} پر ڈرائیور {$drvFull} کے لیے {$count} دستاویزات منسلک کی ہیں، جو کمپنی اکاؤنٹ میں دستیاب ہیں۔";
+
+            DB::table('notifications')->insert([
+                'id'              => (string) Str::uuid(),
+                'type'            => 'App\\Notifications\\DriverDocumentNotification',
+                'notifiable_type' => 'App\\Models\\User',
+                'notifiable_id'   => $companyId,
+                'data'            => json_encode([
+                    'type'         => 'document',
+                    'sender_role'  => 'customer',
+                    'title'        => $titleEn,
+                    'body'         => $bodyEn,
+                    'title_en'     => $titleEn,
+                    'body_en'      => $bodyEn,
+                    'title_ar'     => $titleAr,
+                    'body_ar'      => $bodyAr,
+                    'title_ur'     => $titleUr,
+                    'body_ur'      => $bodyUr,
+                    'reference_id' => $orderCode,
+                    'action_route' => '/driver_received_documents_screen',
+                    'metadata'     => [
+                        'order_id'             => $order->id,
+                        'order_number'         => $orderCode,
+                        'sender_role'          => 'customer',
+                        'documents_count'      => $count,
+                        'is_company_copy'      => true,
+                        'assigned_driver_id'   => $drv['id'],
+                        'assigned_driver_name' => $drvName,
+                        'assigned_driver_code' => $drv['code'],
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+                'read_at'         => null,
+                'created_at'      => now(),
+                'updated_at'      => now(),
+            ]);
+        } catch (\Throwable $e) {
+            // Fail gracefully
+        }
+    }
+
+    /**
+     * Aggregate all shared documents (from Customer orders + from Administration) for a driver
+     * or for a Transport Company (including monitoring copies of all fleet drivers' documents
+     * with isolated company vs actual-driver read status).
      */
     public static function listForDriver(int $driverId): array
     {
@@ -704,6 +1132,14 @@ class DriverSharedDocumentService
                 'unread_admin_count'    => 0,
                 'documents'             => [],
             ];
+        }
+
+        $viewer = User::find($driverId);
+        $accountMeta = TransportCompanyService::resolveDriverAccountMeta($viewer);
+        $isTransportCompany = !empty($accountMeta['is_transport_company']);
+
+        if ($isTransportCompany) {
+            return self::listForTransportCompany($driverId);
         }
 
         $itemsByDocId = [];
@@ -718,6 +1154,9 @@ class DriverSharedDocumentService
                 'order.customer.companyProfile',
             ])
                 ->where('driver_id', $driverId)
+                ->where(function ($q) {
+                    $q->whereNull('is_company_copy')->orWhere('is_company_copy', 0);
+                })
                 ->orderByDesc('id')
                 ->take(150)
                 ->get();
@@ -815,7 +1254,366 @@ class DriverSharedDocumentService
             }
         }
 
-        $documents = array_values($itemsByDocId);
+        return self::buildSortedSummaryResponse(array_values($itemsByDocId));
+    }
+
+    /**
+     * Specialized aggregator for Transport Company accounts:
+     * - Includes direct company documents + all documents sent to any of the company's fleet drivers
+     *   (including retroactive discovery of existing trip documents).
+     * - Keeps `is_seen` strictly tracking whether the Transport Company account opened the copy.
+     * - Tracks `is_seen_by_assigned_driver` separately so the company knows whether the driver himself opened it.
+     */
+    private static function listForTransportCompany(int $companyUserId): array
+    {
+        $subDriverIds = TransportCompanyService::getCompanyDriverIds($companyUserId);
+        $subDriversMap = [];
+        if (!empty($subDriverIds)) {
+            $subUsers = User::whereIn('id', $subDriverIds)->get(['id', 'fname', 'lname', 'client_code']);
+            foreach ($subUsers as $su) {
+                $nm = trim(($su->fname ?? '') . ' ' . ($su->lname ?? ''));
+                if ($nm === '') {
+                    $nm = $su->client_code ?: ('Driver #' . $su->id);
+                }
+                $subDriversMap[(int) $su->id] = [
+                    'id'   => (int) $su->id,
+                    'name' => $nm,
+                    'code' => !empty($su->client_code) ? trim((string) $su->client_code) : null,
+                ];
+            }
+        }
+
+        $allFleetUserIds = array_values(array_unique(array_merge([$companyUserId], $subDriverIds)));
+
+        $companyRowByDocUid = [];
+        $subDriverRowsByDocUid = [];
+
+        if (self::ensureTable()) {
+            $companyRows = DriverSharedDocument::with([
+                'order.scheduledTrip.route.originCity',
+                'order.scheduledTrip.route.destinationCity',
+                'order.pickupCity',
+                'order.dropoffCity',
+                'order.customer.companyProfile',
+            ])
+                ->where('driver_id', $companyUserId)
+                ->orderByDesc('id')
+                ->take(200)
+                ->get();
+
+            foreach ($companyRows as $cRow) {
+                if (!isset($companyRowByDocUid[$cRow->doc_uid])) {
+                    $companyRowByDocUid[$cRow->doc_uid] = $cRow;
+                }
+            }
+
+            if (!empty($subDriverIds)) {
+                $subRows = DriverSharedDocument::with([
+                    'order.scheduledTrip.route.originCity',
+                    'order.scheduledTrip.route.destinationCity',
+                    'order.pickupCity',
+                    'order.dropoffCity',
+                    'order.customer.companyProfile',
+                ])
+                    ->whereIn('driver_id', $subDriverIds)
+                    ->where(function ($q) {
+                        $q->whereNull('is_company_copy')->orWhere('is_company_copy', 0);
+                    })
+                    ->orderByDesc('id')
+                    ->take(250)
+                    ->get();
+
+                foreach ($subRows as $sRow) {
+                    $subDriverRowsByDocUid[$sRow->doc_uid][] = $sRow;
+                }
+            }
+        }
+
+        // Gather accepted/completed invitations across the company & all its fleet drivers
+        $invQuery = ScheduledTripDriverInvitation::whereIn('status', ['accepted', 'completed'])
+            ->where(function ($q) use ($allFleetUserIds, $companyUserId) {
+                $q->whereIn('driver_id', $allFleetUserIds);
+                if (Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id')) {
+                    $q->orWhere('transport_company_id', $companyUserId);
+                }
+            });
+
+        $invRows = $invQuery->get([
+            'scheduled_trip_order_id',
+            'scheduled_trip_id',
+            'driver_id',
+        ]);
+
+        $acceptedOrderIds = [];
+        $acceptedTripIds = [];
+        $orderAssignedSubDriverIds = [];
+        $tripAssignedSubDriverIds = [];
+
+        foreach ($invRows as $inv) {
+            $dId = (int) ($inv->driver_id ?? 0);
+            if (!empty($inv->scheduled_trip_order_id)) {
+                $oId = (int) $inv->scheduled_trip_order_id;
+                $acceptedOrderIds[] = $oId;
+                if ($dId > 0 && isset($subDriversMap[$dId])) {
+                    $orderAssignedSubDriverIds[$oId][$dId] = $dId;
+                }
+            } elseif (!empty($inv->scheduled_trip_id)) {
+                $tId = (int) $inv->scheduled_trip_id;
+                $acceptedTripIds[] = $tId;
+                if ($dId > 0 && isset($subDriversMap[$dId])) {
+                    $tripAssignedSubDriverIds[$tId][$dId] = $dId;
+                }
+            }
+        }
+
+        $acceptedOrderIds = array_values(array_unique($acceptedOrderIds));
+        $acceptedTripIds = array_values(array_unique($acceptedTripIds));
+
+        $itemsByDocId = [];
+
+        // Helper closure to compute assigned driver display + actual driver read-receipt status
+        $resolveSubDriverMeta = function (
+            string $docUid,
+            ?ScheduledTripOrder $ord,
+            ?DriverSharedDocument $compRow,
+            array $orderDocSeenByDrivers = [],
+            ?int $targetDriverId = null
+        ) use (
+            $subDriversMap,
+            $subDriverRowsByDocUid,
+            $orderAssignedSubDriverIds,
+            $tripAssignedSubDriverIds
+        ): array {
+            $matchedDrivers = [];
+
+            if ($targetDriverId && isset($subDriversMap[$targetDriverId])) {
+                $matchedDrivers[$targetDriverId] = $subDriversMap[$targetDriverId];
+            }
+
+            if (empty($matchedDrivers) && !empty($subDriverRowsByDocUid[$docUid])) {
+                foreach ($subDriverRowsByDocUid[$docUid] as $sr) {
+                    $sdId = (int) $sr->driver_id;
+                    if (isset($subDriversMap[$sdId])) {
+                        $matchedDrivers[$sdId] = $subDriversMap[$sdId];
+                    }
+                }
+            }
+
+            if (empty($matchedDrivers) && $ord) {
+                if (!empty($orderAssignedSubDriverIds[$ord->id])) {
+                    foreach ($orderAssignedSubDriverIds[$ord->id] as $sdId) {
+                        if (isset($subDriversMap[$sdId])) {
+                            $matchedDrivers[$sdId] = $subDriversMap[$sdId];
+                        }
+                    }
+                } elseif ($ord->scheduled_trip_id && !empty($tripAssignedSubDriverIds[$ord->scheduled_trip_id])) {
+                    foreach ($tripAssignedSubDriverIds[$ord->scheduled_trip_id] as $sdId) {
+                        if (isset($subDriversMap[$sdId])) {
+                            $matchedDrivers[$sdId] = $subDriversMap[$sdId];
+                        }
+                    }
+                } elseif ($ord->driver_id && isset($subDriversMap[(int) $ord->driver_id])) {
+                    $sdId = (int) $ord->driver_id;
+                    $matchedDrivers[$sdId] = $subDriversMap[$sdId];
+                }
+            }
+
+            $assignedId = null;
+            $assignedName = null;
+            $assignedCode = null;
+
+            if (!empty($matchedDrivers)) {
+                $list = array_values($matchedDrivers);
+                $assignedId = (int) $list[0]['id'];
+                $assignedName = implode('، ', array_filter(array_map(fn($x) => $x['name'], $list)));
+                $codes = implode(', ', array_filter(array_map(fn($x) => $x['code'], $list)));
+                $assignedCode = $codes !== '' ? $codes : null;
+            } elseif ($compRow && (!empty($compRow->assigned_driver_name) || !empty($compRow->assigned_driver_id))) {
+                $assignedId = $compRow->assigned_driver_id ? (int) $compRow->assigned_driver_id : null;
+                $assignedName = $compRow->assigned_driver_name;
+                $assignedCode = $compRow->assigned_driver_code;
+                if (empty($assignedName) && $assignedId && isset($subDriversMap[$assignedId])) {
+                    $assignedName = $subDriversMap[$assignedId]['name'];
+                    $assignedCode = $subDriversMap[$assignedId]['code'];
+                }
+            }
+
+            // Check whether the ACTUAL assigned sub-driver opened the document
+            $isSeenByDriver = false;
+            $driverSeenAt = null;
+
+            if (!empty($subDriverRowsByDocUid[$docUid])) {
+                foreach ($subDriverRowsByDocUid[$docUid] as $sr) {
+                    $srDrvId = (int) ($sr->driver_id ?? 0);
+                    if ($sr->seen_at !== null && (empty($matchedDrivers) || isset($matchedDrivers[$srDrvId]))) {
+                        $isSeenByDriver = true;
+                        $driverSeenAt = $sr->seen_at->toIso8601String();
+                        break;
+                    }
+                }
+            }
+
+            if (!$isSeenByDriver && !empty($orderDocSeenByDrivers)) {
+                foreach ($orderDocSeenByDrivers as $entry) {
+                    $sDrvId = (int) ($entry['driver_id'] ?? 0);
+                    if ($sDrvId > 0 && isset($subDriversMap[$sDrvId]) && (empty($matchedDrivers) || isset($matchedDrivers[$sDrvId]))) {
+                        $isSeenByDriver = true;
+                        $driverSeenAt = !empty($entry['seen_at']) ? (string) $entry['seen_at'] : null;
+                        break;
+                    }
+                }
+            }
+
+            return [
+                'is_company_monitoring_copy' => !empty($assignedName) || ($compRow && $compRow->is_company_copy),
+                'assigned_driver_id'         => $assignedId,
+                'assigned_driver_name'       => $assignedName,
+                'assigned_driver_code'       => $assignedCode,
+                'is_seen_by_assigned_driver' => $isSeenByDriver,
+                'assigned_driver_seen_at'    => $driverSeenAt,
+            ];
+        };
+
+        // 1. Process Company's own DriverSharedDocument rows (direct admin docs + mirrored company copies)
+        foreach ($companyRowByDocUid as $docUid => $cRow) {
+            $ord = $cRow->order;
+            $normalized = self::normalizeOrderDocumentEntry([
+                'doc_id'           => $cRow->doc_uid,
+                'title'            => $cRow->title,
+                'note'             => $cRow->note,
+                'sender_role'      => $cRow->sender_role ?: 'customer',
+                'sender_id'        => $cRow->sender_id,
+                'sender_name'      => $cRow->sender_name,
+                'target_driver_id' => $cRow->assigned_driver_id ?: $cRow->driver_id,
+                'file_name'        => $cRow->file_name,
+                'original_name'    => $cRow->original_name ?: $cRow->file_name,
+                'file_path'        => $cRow->file_path,
+                'file_size'        => $cRow->file_size,
+                'file_type'        => $cRow->file_type,
+                'is_required'      => (bool) $cRow->is_required,
+                'uploaded_at'      => $cRow->created_at ? $cRow->created_at->format('Y-m-d H:i:s') : now()->format('Y-m-d H:i:s'),
+                'seen_by_drivers'  => [],
+            ], $ord, 0, $companyUserId);
+
+            $normalized['is_seen'] = $cRow->seen_at !== null;
+            $normalized['seen_at'] = $cRow->seen_at ? $cRow->seen_at->toIso8601String() : null;
+
+            $subMeta = $resolveSubDriverMeta(
+                $docUid,
+                $ord,
+                $cRow,
+                [],
+                $cRow->assigned_driver_id ? (int) $cRow->assigned_driver_id : null
+            );
+
+            $enriched = self::enrichWithOrderContext(array_merge($normalized, $subMeta), $ord);
+            $itemsByDocId[$docUid] = $enriched;
+        }
+
+        // 2. Retroactively include sub-drivers' DriverSharedDocument rows that don't yet have a company row
+        foreach ($subDriverRowsByDocUid as $docUid => $sRows) {
+            if (isset($itemsByDocId[$docUid])) {
+                continue;
+            }
+            $firstRow = $sRows[0];
+            $ord = $firstRow->order;
+            $compRow = $companyRowByDocUid[$docUid] ?? null;
+
+            $normalized = self::normalizeOrderDocumentEntry([
+                'doc_id'           => $firstRow->doc_uid,
+                'title'            => $firstRow->title,
+                'note'             => $firstRow->note,
+                'sender_role'      => $firstRow->sender_role ?: 'customer',
+                'sender_id'        => $firstRow->sender_id,
+                'sender_name'      => $firstRow->sender_name,
+                'target_driver_id' => $firstRow->driver_id,
+                'file_name'        => $firstRow->file_name,
+                'original_name'    => $firstRow->original_name ?: $firstRow->file_name,
+                'file_path'        => $firstRow->file_path,
+                'file_size'        => $firstRow->file_size,
+                'file_type'        => $firstRow->file_type,
+                'is_required'      => (bool) $firstRow->is_required,
+                'uploaded_at'      => $firstRow->created_at ? $firstRow->created_at->format('Y-m-d H:i:s') : now()->format('Y-m-d H:i:s'),
+                'seen_by_drivers'  => [],
+            ], $ord, 0, $companyUserId);
+
+            $normalized['is_seen'] = $compRow && $compRow->seen_at !== null;
+            $normalized['seen_at'] = ($compRow && $compRow->seen_at) ? $compRow->seen_at->toIso8601String() : null;
+
+            $subMeta = $resolveSubDriverMeta($docUid, $ord, $compRow, [], (int) $firstRow->driver_id);
+            $itemsByDocId[$docUid] = self::enrichWithOrderContext(array_merge($normalized, $subMeta), $ord);
+        }
+
+        // 3. Include all order documents across the company & its sub-drivers (covers booking-time & earlier docs)
+        $ordersQuery = ScheduledTripOrder::with([
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCity',
+            'pickupCity',
+            'dropoffCity',
+            'customer.companyProfile',
+        ])->whereNotNull('documents');
+
+        $ordersQuery->where(function ($q) use ($allFleetUserIds, $acceptedOrderIds, $acceptedTripIds) {
+            $q->where(function ($dq) use ($allFleetUserIds) {
+                $dq->whereIn('driver_id', $allFleetUserIds)
+                   ->whereNotIn('status', ['new', 'pending', 'canceled', 'cancelled']);
+            });
+            if (!empty($acceptedOrderIds)) {
+                $q->orWhereIn('id', $acceptedOrderIds);
+            }
+            if (!empty($acceptedTripIds)) {
+                $q->orWhereIn('scheduled_trip_id', $acceptedTripIds);
+            }
+        });
+
+        $fleetOrders = $ordersQuery->orderByDesc('id')->take(100)->get();
+
+        foreach ($fleetOrders as $ord) {
+            $normDocs = self::normalizeOrderDocumentsList($ord, null);
+            foreach ($normDocs as $d) {
+                $targetDrvId = !empty($d['target_driver_id']) ? (int) $d['target_driver_id'] : null;
+                // Skip documents explicitly targeted ONLY to an unrelated driver outside this company's fleet
+                if ($targetDrvId !== null && $targetDrvId > 0 && !in_array($targetDrvId, $allFleetUserIds, true)) {
+                    continue;
+                }
+                $docKey = $d['doc_id'];
+                $compRow = $companyRowByDocUid[$docKey] ?? null;
+                $seenByDriversArr = isset($d['seen_by_drivers']) && is_array($d['seen_by_drivers'])
+                    ? $d['seen_by_drivers']
+                    : [];
+
+                $subMeta = $resolveSubDriverMeta($docKey, $ord, $compRow, $seenByDriversArr, $targetDrvId);
+
+                if (isset($itemsByDocId[$docKey])) {
+                    // Enrich driver read-receipt status if $ord->documents recorded seen_by_drivers
+                    if (!empty($subMeta['is_seen_by_assigned_driver']) && empty($itemsByDocId[$docKey]['is_seen_by_assigned_driver'])) {
+                        $itemsByDocId[$docKey]['is_seen_by_assigned_driver'] = true;
+                        $itemsByDocId[$docKey]['assigned_driver_seen_at'] = $subMeta['assigned_driver_seen_at'];
+                    }
+                    if (empty($itemsByDocId[$docKey]['assigned_driver_name']) && !empty($subMeta['assigned_driver_name'])) {
+                        $itemsByDocId[$docKey]['is_company_monitoring_copy'] = true;
+                        $itemsByDocId[$docKey]['assigned_driver_id'] = $subMeta['assigned_driver_id'];
+                        $itemsByDocId[$docKey]['assigned_driver_name'] = $subMeta['assigned_driver_name'];
+                        $itemsByDocId[$docKey]['assigned_driver_code'] = $subMeta['assigned_driver_code'];
+                    }
+                    continue;
+                }
+
+                $d['is_seen'] = $compRow && $compRow->seen_at !== null;
+                $d['seen_at'] = ($compRow && $compRow->seen_at) ? $compRow->seen_at->toIso8601String() : null;
+
+                $itemsByDocId[$docKey] = self::enrichWithOrderContext(array_merge($d, $subMeta), $ord);
+            }
+        }
+
+        return self::buildSortedSummaryResponse(array_values($itemsByDocId));
+    }
+
+    /**
+     * Sort unread documents first (newest on top) and compute unread counters by sender role.
+     */
+    private static function buildSortedSummaryResponse(array $documents): array
+    {
         usort($documents, function (array $a, array $b) {
             $aSeen = !empty($a['is_seen']) ? 1 : 0;
             $bSeen = !empty($b['is_seen']) ? 1 : 0;
@@ -848,8 +1646,13 @@ class DriverSharedDocumentService
     }
 
     /**
-     * Mark a shared document (or all unread documents if $docId === 'all') as seen by a driver,
-     * persisting read-receipts back to both driver_shared_documents and $order->documents.
+     * Mark a shared document (or all unread documents if $docId === 'all') as seen by a driver.
+     *
+     * IMPORTANT ISOLATION FOR TRANSPORT COMPANIES:
+     * When $driverId is a Transport Company (`is_transport_company === true`), opening/marking a document
+     * updates ONLY the company's internal monitoring record (`driver_id = $companyId`, `is_company_copy = 1`)
+     * and company notifications. It NEVER marks `$order->documents[*]['seen_by_drivers']` or any sub-driver's
+     * record, so the Customer App will NOT see "Viewed by driver" until the actual assigned driver opens it!
      */
     public static function markSeenByDriver(int $driverId, string $docId, ?int $orderId = null): bool
     {
@@ -858,6 +1661,11 @@ class DriverSharedDocumentService
         }
 
         $driver = User::find($driverId);
+        $accountMeta = TransportCompanyService::resolveDriverAccountMeta($driver);
+        if (!empty($accountMeta['is_transport_company'])) {
+            return self::markSeenByTransportCompanyOnly($driverId, $docId, $orderId);
+        }
+
         $driverName = $driver
             ? (trim(($driver->fname ?? '') . ' ' . ($driver->lname ?? '')) ?: ('Driver #' . $driverId))
             : ('Driver #' . $driverId);
@@ -867,6 +1675,8 @@ class DriverSharedDocumentService
         if (self::ensureTable()) {
             $rowQuery = DriverSharedDocument::where(function ($q) use ($driverId) {
                 $q->where('driver_id', $driverId)->orWhereNull('driver_id');
+            })->where(function ($q) {
+                $q->whereNull('is_company_copy')->orWhere('is_company_copy', 0);
             });
             if ($docId !== 'all') {
                 $rowQuery->where('doc_uid', $docId);
@@ -989,6 +1799,91 @@ class DriverSharedDocumentService
                     ->whereNull('read_at')
                     ->where('data', 'like', '%' . $docId . '%')
                     ->update(['read_at' => now(), 'updated_at' => now()]);
+            }
+        } catch (\Throwable $ignore) {
+        }
+
+        return $updated;
+    }
+
+    /**
+     * Mark document(s) as viewed ONLY for the Transport Company's own account without altering
+     * `$order->documents[*]['seen_by_drivers']` or any company driver's read receipt.
+     */
+    private static function markSeenByTransportCompanyOnly(
+        int $companyUserId,
+        string $docId,
+        ?int $orderId = null
+    ): bool {
+        $updated = false;
+        $now = now();
+
+        if (self::ensureTable()) {
+            $summaryDocs = self::listForTransportCompany($companyUserId)['documents'] ?? [];
+            foreach ($summaryDocs as $item) {
+                $itemDocId = (string) ($item['doc_id'] ?? '');
+                if ($itemDocId === '') {
+                    continue;
+                }
+                if ($docId !== 'all' && $itemDocId !== $docId) {
+                    continue;
+                }
+                if ($orderId !== null && $orderId > 0 && (int) ($item['order_id'] ?? 0) !== $orderId && $docId === 'all') {
+                    continue;
+                }
+
+                $existing = DriverSharedDocument::where('driver_id', $companyUserId)
+                    ->where('doc_uid', $itemDocId)
+                    ->first();
+
+                if ($existing) {
+                    if (!$existing->seen_at) {
+                        $existing->seen_at = $now;
+                        $existing->save();
+                        $updated = true;
+                    }
+                } else {
+                    // Create company-only seen record for retroactively discovered trip documents
+                    DriverSharedDocument::create([
+                        'doc_uid'                 => $itemDocId,
+                        'driver_id'               => $companyUserId,
+                        'scheduled_trip_order_id' => !empty($item['order_id']) ? (int) $item['order_id'] : $orderId,
+                        'scheduled_trip_id'       => !empty($item['trip_id']) ? (int) $item['trip_id'] : null,
+                        'sender_role'             => $item['sender_role'] ?? 'customer',
+                        'sender_name'             => $item['sender_name'] ?? null,
+                        'title'                   => $item['title'] ?? 'Document',
+                        'note'                    => $item['note'] ?? null,
+                        'file_name'               => $item['file_name'] ?? '',
+                        'original_name'           => $item['original_name'] ?? ($item['file_name'] ?? ''),
+                        'file_path'               => $item['file_path'] ?? '',
+                        'file_size'               => $item['file_size'] ?? '',
+                        'file_type'               => $item['file_type'] ?? 'pdf',
+                        'is_required'             => !empty($item['is_required']),
+                        'is_company_copy'         => true,
+                        'assigned_driver_id'      => !empty($item['assigned_driver_id']) ? (int) $item['assigned_driver_id'] : null,
+                        'assigned_driver_name'    => $item['assigned_driver_name'] ?? null,
+                        'assigned_driver_code'    => $item['assigned_driver_code'] ?? null,
+                        'seen_at'                 => $now,
+                    ]);
+                    $updated = true;
+                }
+            }
+        }
+
+        try {
+            if ($docId === 'all') {
+                DB::table('notifications')
+                    ->where('notifiable_id', $companyUserId)
+                    ->where('type', 'App\\Notifications\\DriverDocumentNotification')
+                    ->whereNull('read_at')
+                    ->update(['read_at' => $now, 'updated_at' => $now]);
+            } else {
+                DB::table('notifications')
+                    ->where('notifiable_id', $companyUserId)
+                    ->where('type', 'App\\Notifications\\DriverDocumentNotification')
+                    ->whereNull('read_at')
+                    ->where('data', 'like', '%' . $docId . '%')
+                    ->update(['read_at' => $now, 'updated_at' => $now]);
             }
         } catch (\Throwable $ignore) {
         }
