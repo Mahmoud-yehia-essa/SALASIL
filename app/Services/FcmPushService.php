@@ -261,6 +261,8 @@ class FcmPushService
 
     /**
      * Register / update a device FCM token for a user.
+     * Deduplicates tokens per physical device (`device_name` / `previous_token`) so a single
+     * phone never accumulates multiple active tokens that deliver duplicate pushes.
      */
     public static function registerToken(
         User $user,
@@ -268,7 +270,8 @@ class FcmPushService
         ?string $platform = null,
         ?string $appType = null,
         ?string $deviceName = null,
-        ?string $locale = null
+        ?string $locale = null,
+        ?string $previousToken = null
     ): void {
         $token = trim($token);
         if ($token === '' || strlen($token) < 20) {
@@ -277,6 +280,8 @@ class FcmPushService
 
         self::ensureSchema();
         $normLocale = self::normalizeLocale($locale);
+        $cleanDeviceName = $deviceName ? mb_substr(trim($deviceName), 0, 150) : null;
+        $cleanPrevToken  = $previousToken ? trim($previousToken) : null;
 
         $userDirty = false;
         if ($user->firebase_token !== $token) {
@@ -310,12 +315,32 @@ class FcmPushService
 
             $hash = hash('sha256', $token);
 
+            // 1. Explicitly drop previous rotated token for this device if provided
+            if ($cleanPrevToken && $cleanPrevToken !== $token && strlen($cleanPrevToken) >= 20) {
+                UserFcmToken::where('token_hash', hash('sha256', $cleanPrevToken))->delete();
+            }
+
+            // 2. Replace any older token belonging to the EXACT SAME device installation ID
+            //    (and prune legacy null-device rows for the same user+platform+app_type that cause duplicate pushes on iOS/Android)
+            if ($cleanDeviceName) {
+                UserFcmToken::where('user_id', $user->id)
+                    ->where('platform', $platform)
+                    ->where('app_type', $appType)
+                    ->where('token_hash', '!=', $hash)
+                    ->where(function ($q) use ($cleanDeviceName) {
+                        $q->where('device_name', $cleanDeviceName)
+                          ->orWhereNull('device_name')
+                          ->orWhere('device_name', '');
+                    })
+                    ->delete();
+            }
+
             $attrs = [
                 'user_id'      => $user->id,
                 'token'        => $token,
                 'platform'     => $platform,
                 'app_type'     => $appType,
-                'device_name'  => $deviceName ? mb_substr(trim($deviceName), 0, 150) : null,
+                'device_name'  => $cleanDeviceName,
                 'last_used_at' => now(),
             ];
             if (Schema::hasColumn('user_fcm_tokens', 'locale')) {
@@ -360,6 +385,8 @@ class FcmPushService
 
     /**
      * Collect all unique active FCM tokens (with per-device locale) for a given user.
+     * Prevents cross-app duplicates and never appends a stale legacy users.firebase_token
+     * when active rows already exist in user_fcm_tokens.
      *
      * @return array<int, array{token: string, locale: string}>
      */
@@ -367,30 +394,51 @@ class FcmPushService
     {
         self::ensureSchema();
         $fallbackLocale = self::normalizeLocale($user->locale ?? null) ?: 'en';
+        $expectedAppType = ($user->role === 'driver') ? 'driver' : 'customer';
         $entries = [];
+        $seenDeviceKeys = [];
 
         try {
             if (Schema::hasTable('user_fcm_tokens')) {
                 $hasLocaleCol = Schema::hasColumn('user_fcm_tokens', 'locale');
-                $cols = $hasLocaleCol ? ['token', 'locale'] : ['token'];
+                $cols = $hasLocaleCol
+                    ? ['token', 'locale', 'platform', 'app_type', 'device_name']
+                    : ['token', 'platform', 'app_type', 'device_name'];
                 $rows = UserFcmToken::where('user_id', $user->id)
+                    ->where(function ($q) use ($expectedAppType) {
+                        $q->where('app_type', $expectedAppType)
+                          ->orWhere('app_type', 'unknown')
+                          ->orWhereNull('app_type');
+                    })
                     ->orderByDesc('last_used_at')
+                    ->orderByDesc('id')
                     ->get($cols);
                 foreach ($rows as $row) {
                     $t = trim((string) $row->token);
-                    if ($t !== '' && strlen($t) >= 20) {
-                        $loc = $hasLocaleCol ? (self::normalizeLocale($row->locale ?? null) ?: $fallbackLocale) : $fallbackLocale;
-                        $entries[$t] = ['token' => $t, 'locale' => $loc];
+                    if ($t === '' || strlen($t) < 20) {
+                        continue;
                     }
+                    // If multiple rows ever share the same device_name, only send to the newest one
+                    $devName = trim((string) ($row->device_name ?? ''));
+                    if ($devName !== '') {
+                        $devKey = ($row->platform ?? 'unknown') . '|' . ($row->app_type ?? 'unknown') . '|' . $devName;
+                        if (isset($seenDeviceKeys[$devKey])) {
+                            continue;
+                        }
+                        $seenDeviceKeys[$devKey] = true;
+                    }
+                    $loc = $hasLocaleCol ? (self::normalizeLocale($row->locale ?? null) ?: $fallbackLocale) : $fallbackLocale;
+                    $entries[$t] = ['token' => $t, 'locale' => $loc];
                 }
             }
         } catch (\Throwable $e) {
             // Fallback to users.firebase_token
         }
 
-        if (!empty($user->firebase_token)) {
+        // Only fall back to legacy users.firebase_token if user_fcm_tokens has NO rows for this user
+        if (empty($entries) && !empty($user->firebase_token)) {
             $t = trim((string) $user->firebase_token);
-            if ($t !== '' && strlen($t) >= 20 && !isset($entries[$t])) {
+            if ($t !== '' && strlen($t) >= 20) {
                 $entries[$t] = ['token' => $t, 'locale' => $fallbackLocale];
             }
         }
@@ -479,6 +527,29 @@ class FcmPushService
         $titleEn = (string) ($payload['title_en'] ?? $payload['title'] ?? 'SALASIL Notification');
         $bodyEn  = (string) ($payload['body_en'] ?? $payload['body'] ?? '');
 
+        // Build deterministic collapse ID (used for server dedup + iOS apns-collapse-id + Android notification tag)
+        $rawNotifId = trim((string) ($payload['notification_id'] ?? ''));
+        if ($rawNotifId !== '') {
+            $collapseId = substr(preg_replace('/[^a-zA-Z0-9_-]/', '', $rawNotifId) ?: hash('sha256', $rawNotifId), 0, 60);
+        } else {
+            $collapseId = 'sl_' . substr(hash('sha256', $user->id . '|' . ($payload['type'] ?? 'system') . '|' . $titleEn . '|' . $bodyEn), 0, 32);
+        }
+
+        // Server-side 12-second idempotency guard: prevent accidental double-dispatch of the exact same notification
+        try {
+            $dedupCacheKey = 'fcm_send_dedup_' . hash('sha256', $user->id . '|' . $collapseId);
+            if (!Cache::store('file')->add($dedupCacheKey, 1, 12)) {
+                return [
+                    'sent'         => 0,
+                    'failed'       => 0,
+                    'badge'        => $badgeCount,
+                    'no_tokens'    => false,
+                    'deduplicated' => true,
+                    'last_error'   => null,
+                ];
+            }
+        } catch (\Throwable $e) {}
+
         $titleAr = $payload['title_ar'] ?? null;
         $bodyAr  = $payload['body_ar'] ?? null;
         $titleUr = $payload['title_ur'] ?? null;
@@ -566,6 +637,7 @@ class FcmPushService
                         'priority'     => 'HIGH',
                         'notification' => [
                             'channel_id'              => self::ANDROID_CHANNEL_ID,
+                            'tag'                     => $collapseId,
                             'sound'                   => 'default',
                             'notification_count'      => $badgeCount,
                             'default_vibrate_timings' => true,
@@ -574,8 +646,9 @@ class FcmPushService
                     ],
                     'apns' => [
                         'headers' => [
-                            'apns-priority'  => '10',
-                            'apns-push-type' => 'alert',
+                            'apns-priority'    => '10',
+                            'apns-push-type'   => 'alert',
+                            'apns-collapse-id' => $collapseId,
                         ],
                         'payload' => [
                             'aps' => [

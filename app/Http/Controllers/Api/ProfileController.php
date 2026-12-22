@@ -395,6 +395,7 @@ class ProfileController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'firebase_token' => 'required|string',
+            'previous_token' => 'nullable|string',
             'platform'       => 'nullable|string|max:20',
             'app_type'       => 'nullable|string|max:20',
             'device_name'    => 'nullable|string|max:150',
@@ -416,7 +417,8 @@ class ProfileController extends Controller
             $request->input('platform'),
             $request->input('app_type'),
             $request->input('device_name'),
-            $request->input('locale')
+            $request->input('locale'),
+            $request->input('previous_token')
         );
 
         return response()->json([

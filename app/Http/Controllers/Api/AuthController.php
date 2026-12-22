@@ -658,7 +658,8 @@ class AuthController extends Controller
                         $request->input('platform'),
                         $request->input('app_type', $user->role === 'driver' ? 'driver' : 'customer'),
                         $request->input('device_name'),
-                        $request->input('locale')
+                        $request->input('locale'),
+                        $request->input('previous_token')
                     );
                 } catch (\Throwable $ignoreFcmReg) {}
             }
@@ -807,7 +808,8 @@ class AuthController extends Controller
                 $request->input('platform'),
                 $request->input('app_type'),
                 $request->input('device_name'),
-                $request->input('locale')
+                $request->input('locale'),
+                $request->input('previous_token')
             );
         }
 

@@ -7674,7 +7674,8 @@ class DriverHomeController extends Controller
             $request->input('platform'),
             $request->input('app_type', 'driver'),
             $request->input('device_name'),
-            $request->input('locale')
+            $request->input('locale'),
+            $request->input('previous_token')
         );
 
         return response()->json([
