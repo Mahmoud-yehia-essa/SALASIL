@@ -131,6 +131,7 @@ class AuthController extends Controller
                 $rules['manufacturing_year']       = 'nullable|integer|min:1901|max:2155';
                 $rules['administrative_number']    = 'nullable|string|max:100';
                 $rules['is_main_truck']            = 'nullable';
+                $rules['fleet_trucks']             = 'nullable';
                 $rules['license_number']           = 'nullable|string|max:255';
                 $rules['wallet_balance']           = 'nullable|numeric|min:0';
                 $rules['rating']                   = 'nullable|numeric|min:1|max:5';
@@ -324,6 +325,9 @@ class AuthController extends Controller
 
             $user->save();
 
+            $createdFleetTrucksCount = 0;
+            $createdCompanyDrivers = [];
+
             // 3. Handle Company Profile
             if ($request->role === 'company_customer') {
                 $company = new CompanyProfile();
@@ -421,8 +425,183 @@ class AuthController extends Controller
 
                 $driver->save();
 
-                // Populate initial default truck in driver_trucks if plate or truck type provided
-                if ($driver->truck_type_id || $driver->plate_number) {
+                // Parse optional multi-truck fleet array (with optional per-truck driver assignment) for Transport Company registration
+                $parsedFleetTrucks = [];
+                if ($request->filled('fleet_trucks')) {
+                    $rawFleet = $request->input('fleet_trucks');
+                    if (is_string($rawFleet)) {
+                        $decodedFleet = json_decode($rawFleet, true);
+                        if (is_array($decodedFleet)) {
+                            $parsedFleetTrucks = $decodedFleet;
+                        }
+                    } elseif (is_array($rawFleet)) {
+                        $parsedFleetTrucks = $rawFleet;
+                    }
+                }
+
+                if (!empty($parsedFleetTrucks)) {
+                    $hasAnyMain = false;
+                    foreach ($parsedFleetTrucks as $ftCheck) {
+                        if (is_array($ftCheck) && !empty($ftCheck['is_main_truck'])) {
+                            $hasAnyMain = true;
+                            break;
+                        }
+                    }
+
+                    $fallbackTruckTypeId = $driver->truck_type_id ?? (optional(\App\Models\TruckType::first())->id ?? 1);
+                    $hasCountryIdCol = Schema::hasColumn('driver_trucks', 'plate_country_id');
+                    $hasCountryCodeCol = Schema::hasColumn('driver_trucks', 'plate_country_code');
+
+                    foreach (array_values($parsedFleetTrucks) as $ftIdx => $ftItem) {
+                        if (!is_array($ftItem)) {
+                            continue;
+                        }
+
+                        $itemTruckTypeId = !empty($ftItem['truck_type_id'])
+                            ? (int) $ftItem['truck_type_id']
+                            : $fallbackTruckTypeId;
+                        if (!\App\Models\TruckType::where('id', $itemTruckTypeId)->exists()) {
+                            $itemTruckTypeId = $fallbackTruckTypeId;
+                        }
+
+                        $itemSubTypeId = null;
+                        if (!empty($ftItem['truck_sub_type_id'])) {
+                            $candSub = (int) $ftItem['truck_sub_type_id'];
+                            if ($candSub > 0 && \App\Models\TruckSubType::where('id', $candSub)->exists()) {
+                                $itemSubTypeId = $candSub;
+                            }
+                        }
+
+                        $itemCountryCode = !empty($ftItem['plate_country_code'])
+                            ? strtoupper(trim((string) $ftItem['plate_country_code']))
+                            : ($plateCountryCode ?: 'KW');
+                        $itemCountryId = !empty($ftItem['plate_country_id'])
+                            ? (int) $ftItem['plate_country_id']
+                            : null;
+                        if (!$itemCountryId && $itemCountryCode !== '') {
+                            $matchedCnt = Country::whereRaw('UPPER(code) = ?', [$itemCountryCode])->first();
+                            if ($matchedCnt) {
+                                $itemCountryId = (int) $matchedCnt->id;
+                            }
+                        }
+
+                        $itemPlate = trim((string) ($ftItem['plate_number'] ?? ''));
+                        if ($itemPlate !== '' && $itemCountryCode !== '') {
+                            $cleanLocalPlate = preg_replace('/^' . preg_quote($itemCountryCode, '/') . '\s*[-·:|]\s*/i', '', $itemPlate);
+                            $cleanLocalPlate = trim((string) $cleanLocalPlate);
+                            if ($cleanLocalPlate !== '') {
+                                $itemPlate = $itemCountryCode . ' - ' . $cleanLocalPlate;
+                            }
+                        }
+                        if ($itemPlate === '') {
+                            continue;
+                        }
+
+                        $rawYear = (string) ($ftItem['model_year'] ?? $ftItem['manufacturing_year'] ?? '');
+                        $itemYear = $rawYear !== '' ? (int) preg_replace('/[^0-9]/', '', $rawYear) : null;
+                        if ($itemYear !== null && ($itemYear < 1901 || $itemYear > 2155)) {
+                            $itemYear = null;
+                        }
+
+                        $isDefaultTruck = $hasAnyMain
+                            ? (!empty($ftItem['is_main_truck']) ? 1 : 0)
+                            : ($ftIdx === 0 ? 1 : 0);
+
+                        $truckRowData = [
+                            'driver_id'          => $user->id,
+                            'truck_type_id'      => $itemTruckTypeId,
+                            'truck_sub_type_id'  => $itemSubTypeId,
+                            'plate_number'       => $itemPlate,
+                            'manufacturing_year' => $itemYear,
+                            'is_default'         => $isDefaultTruck,
+                            'is_verified'        => 0,
+                        ];
+                        if ($hasCountryIdCol) {
+                            $truckRowData['plate_country_id'] = $itemCountryId;
+                        }
+                        if ($hasCountryCodeCol) {
+                            $truckRowData['plate_country_code'] = $itemCountryCode;
+                        }
+
+                        try {
+                            $createdTruck = \App\Models\DriverTruck::create($truckRowData);
+                            $createdFleetTrucksCount++;
+
+                            // Sync primary truck fields onto company DriverProfile for Admin & legacy compatibility
+                            if ($isDefaultTruck === 1 || $createdFleetTrucksCount === 1) {
+                                $driver->truck_type_id = $itemTruckTypeId;
+                                $driver->plate_number = $itemPlate;
+                                if ($itemYear) {
+                                    $driver->model_year = (string) $itemYear;
+                                }
+                                $driver->save();
+                            }
+
+                            // Optional: create & assign Company Driver directly to this truck if driver_name provided
+                            $assignedDriverName = trim((string) ($ftItem['driver_name'] ?? ''));
+                            if ($requestedAccountType === 'transport_company' && $assignedDriverName !== '') {
+                                $drvCode = \App\Services\TransportCompanyService::generateAccountCode('company_driver');
+                                $rawPin = trim((string) ($ftItem['driver_pin'] ?? ''));
+                                $drvPin = strlen($rawPin) >= 6 ? $rawPin : (string) rand(100000, 999999);
+
+                                $nameParts = explode(' ', $assignedDriverName, 2);
+                                $drvFname = $nameParts[0];
+                                $drvLname = $nameParts[1] ?? null;
+
+                                $rawDrvPhone = trim((string) ($ftItem['driver_phone'] ?? ''));
+                                $cleanDrvDigits = preg_replace('/[^0-9]/', '', $rawDrvPhone);
+                                $drvCountryCode = trim((string) ($ftItem['driver_country_code'] ?? ($user->country_code ?: '+965')));
+                                $phoneTaken = $cleanDrvDigits !== '' && User::where('phone', $cleanDrvDigits)->orWhere('phone', $rawDrvPhone)->exists();
+
+                                $subUser = new User();
+                                $subUser->client_code     = $drvCode;
+                                $subUser->fname           = $drvFname;
+                                $subUser->lname           = ($drvLname !== null && $drvLname !== '') ? $drvLname : null;
+                                $subUser->email           = strtolower($drvCode) . '@company.salasil.local';
+                                $subUser->phone           = (!$phoneTaken && $cleanDrvDigits !== '') ? $cleanDrvDigits : $drvCode;
+                                $subUser->secondary_phone = ($phoneTaken && $cleanDrvDigits !== '') ? $cleanDrvDigits : null;
+                                $subUser->country_code    = $drvCountryCode !== '' ? $drvCountryCode : '+965';
+                                $subUser->password        = Hash::make($drvPin);
+                                $subUser->role            = 'driver';
+                                $subUser->status          = 'active';
+                                $subUser->is_verified     = 1;
+                                $subUser->locale          = $user->locale ?: 'ar';
+                                $subUser->save();
+
+                                $subProf = new DriverProfile();
+                                $subProf->user_id                = $subUser->id;
+                                $subProf->account_type           = 'company_driver';
+                                $subProf->parent_company_id      = $user->id;
+                                $subProf->transport_company_name = $driver->transport_company_name ?: trim(($user->fname ?? '') . ' ' . ($user->lname ?? ''));
+                                $subProf->truck_type_id          = $createdTruck->truck_type_id;
+                                $subProf->assigned_truck_id      = $createdTruck->id;
+                                $subProf->plate_number           = $createdTruck->plate_number;
+                                $subProf->license_number         = 'LIC-' . $drvCode;
+                                $subProf->availability_status    = 'available';
+                                $subProf->verification_status    = 'verified';
+                                $subProf->company_access_pin     = $drvPin;
+                                $subProf->save();
+
+                                $truckTypeObj = \App\Models\TruckType::find($createdTruck->truck_type_id);
+                                $createdCompanyDrivers[] = [
+                                    'id'            => (int) $subUser->id,
+                                    'name'          => $assignedDriverName,
+                                    'driver_code'   => $drvCode,
+                                    'access_pin'    => $drvPin,
+                                    'phone'         => $cleanDrvDigits,
+                                    'country_code'  => $subUser->country_code,
+                                    'plate_number'  => $createdTruck->plate_number,
+                                    'truck_id'      => (int) $createdTruck->id,
+                                    'truck_type_en' => optional($truckTypeObj)->name_en ?? 'Truck',
+                                    'truck_type_ar' => optional($truckTypeObj)->name_ar ?? 'شاحنة',
+                                ];
+                            }
+                        } catch (\Throwable $ignoreFleetItem) {
+                            Log::warning('Fleet registration truck item creation warning: ' . $ignoreFleetItem->getMessage());
+                        }
+                    }
+                } elseif ($driver->truck_type_id || $driver->plate_number) {
+                    // Populate initial default truck in driver_trucks for Individual Driver (or single-truck fallback)
                     try {
                         $validSubTypeId = null;
                         if ($request->filled('truck_sub_type_id')) {
@@ -451,6 +630,7 @@ class AuthController extends Controller
                             $initialTruckData['plate_country_code'] = $plateCountryCode;
                         }
                         \App\Models\DriverTruck::create($initialTruckData);
+                        $createdFleetTrucksCount = 1;
                     } catch (\Throwable $ignoreTruck) {
                         Log::warning('Driver truck initial creation warning: ' . $ignoreTruck->getMessage());
                     }
@@ -501,9 +681,11 @@ class AuthController extends Controller
                 'status'  => true,
                 'message' => 'User registered successfully',
                 'data'    => [
-                    'token'      => $token,
-                    'token_type' => 'Bearer',
-                    'user'       => $userData,
+                    'token'                      => $token,
+                    'token_type'                 => 'Bearer',
+                    'user'                       => $userData,
+                    'created_fleet_trucks_count' => $createdFleetTrucksCount,
+                    'created_company_drivers'    => $createdCompanyDrivers,
                 ]
             ], 201);
 
