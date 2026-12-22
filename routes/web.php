@@ -282,6 +282,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/admin/scheduled-trip-orders/document/view/{id}/{index}', [ScheduledTripOrderController::class, 'ViewOrderDocument'])->name('view.scheduled.trip.order.document');
     Route::get('/admin/scheduled-trip-orders/document/download/{id}/{index}', [ScheduledTripOrderController::class, 'DownloadOrderDocument'])->name('download.scheduled.trip.order.document');
     Route::post('/admin/scheduled-trip-orders/send-document', [ScheduledTripOrderController::class, 'SendDocumentToDriverAjax'])->name('admin.scheduled.trip.order.send.document');
+    Route::post('/admin/scheduled-trip-orders/confirm-external-delivery-ajax', [ScheduledTripOrderController::class, 'ConfirmExternalDeliveryAjax'])->name('admin.scheduled.trip.order.confirm.external.delivery');
     Route::match(['get', 'post'], '/admin/scheduled-trip-orders/change-status-ajax', [ScheduledTripOrderController::class, 'ChangeStatusAjax'])->name('scheduled.trip.order.status.ajax');
     Route::get('/admin/scheduled-trip-orders/delete/{id}', [ScheduledTripOrderController::class, 'DeleteOrder'])->name('delete.scheduled.trip.order');
 

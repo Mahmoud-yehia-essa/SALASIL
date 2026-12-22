@@ -747,6 +747,41 @@ html.light-theme #podDetailsModal .btn-close-white {
         html += '<div class="detail-item"><div class="lbl">Assigned Driver</div><div class="val">' + (trip.driver ? (trip.driver.fname + ' ' + (trip.driver.lname||'')) : 'Unassigned') + '</div></div>';
         html += '</div>';
 
+        // Section 1B: External Drivers Assigned by Customer (with Admin Confirm Delivery control)
+        var extDrivers = Array.isArray(o.external_drivers_list) ? o.external_drivers_list : (Array.isArray(o.external_drivers) ? o.external_drivers : []);
+        if (extDrivers.length > 0) {
+            html += '<div class="detail-sec-title"><i class="bx bx-truck me-1 text-warning"></i>External Drivers Assigned by Customer (' + extDrivers.length + ')</div>';
+            html += '<div class="row g-2 mb-3">';
+            extDrivers.forEach(function(ext, eIdx) {
+                var isExtDone = String(ext.status || '').toLowerCase() === 'completed' || String(ext.stage || '').toLowerCase() === 'delivered';
+                var safeName = $('<div>').text(String(ext.driver_name || ('External Driver #' + (eIdx + 1)))).html();
+                var safePhone = $('<div>').text(String(ext.driver_phone || '—')).html();
+                var safePlate = ext.truck_plate ? $('<div>').text(String(ext.truck_plate)).html() : '';
+                var safeExtId = String(ext.ext_id || '').replace(/'/g, "\\'");
+                var refundStr = (ext.refunded_driver_payout && Number(ext.refunded_driver_payout) > 0)
+                    ? ('Refunded: ' + Number(ext.refunded_driver_payout).toFixed(3) + ' KWD')
+                    : '';
+                var badgeHtml = isExtDone
+                    ? '<span class="badge bg-success bg-opacity-25 text-success border border-success border-opacity-25"><i class="bx bx-check-circle me-1"></i>Delivered</span>'
+                    : '<span class="badge bg-warning bg-opacity-25 text-warning border border-warning border-opacity-25"><i class="bx bx-time-five me-1"></i>In Progress (External)</span>';
+
+                html += '<div class="col-12">';
+                html += '  <div class="p-3 d-flex flex-wrap align-items-center justify-content-between gap-2" style="background:rgba(245,158,11,0.06);border:1px solid rgba(245,158,11,0.25);border-radius:12px;">';
+                html += '    <div>';
+                html += '      <div class="fw-bold text-white" style="font-size:0.9rem;">' + safeName + ' ' + badgeHtml + '</div>';
+                html += '      <div class="text-slate-300 mt-1" style="font-size:0.8rem;">Phone: <span class="text-info">' + safePhone + '</span>' + (safePlate ? (' &bull; Plate: <span class="text-warning">' + safePlate + '</span>') : '') + (refundStr ? (' &bull; <span class="text-success">' + refundStr + '</span>') : '') + '</div>';
+                html += '    </div>';
+                if (!isExtDone && String(o.status || '').toLowerCase() !== 'canceled') {
+                    html += '    <button type="button" class="btn btn-sm btn-success rounded-pill px-3 fw-bold" onclick="confirmExternalDeliveryAdmin(' + o.id + ', \'' + safeExtId + '\', this)">';
+                    html += '      <i class="bx bx-check-double me-1"></i>Confirm Delivery';
+                    html += '    </button>';
+                }
+                html += '  </div>';
+                html += '</div>';
+            });
+            html += '</div>';
+        }
+
         // Section 2: Customer Details
         html += '<div class="detail-sec-title"><i class="bx bx-user me-1"></i>Customer Details</div>';
         html += '<div class="detail-grid-box">';
@@ -1265,6 +1300,42 @@ html.light-theme #podDetailsModal .btn-close-white {
             }
         });
     });
+
+    function confirmExternalDeliveryAdmin(orderId, extId, btnEl) {
+        if (!confirm('Confirm that this external driver completed delivery for this order?')) {
+            return;
+        }
+        var $btn = $(btnEl);
+        var origHtml = $btn.html();
+        $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-1"></span>Confirming...');
+
+        $.ajax({
+            url: '{{ route("admin.scheduled.trip.order.confirm.external.delivery") }}',
+            type: 'POST',
+            data: {
+                _token: '{{ csrf_token() }}',
+                order_id: orderId,
+                ext_id: extId
+            },
+            success: function(res) {
+                if (typeof toastr !== 'undefined') {
+                    toastr.success(res.message || 'External delivery confirmed!');
+                } else {
+                    alert(res.message || 'External delivery confirmed!');
+                }
+                openOrderDetails(orderId);
+            },
+            error: function(xhr) {
+                $btn.prop('disabled', false).html(origHtml);
+                var errMsg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Failed to confirm external delivery.';
+                if (typeof toastr !== 'undefined') {
+                    toastr.error(errMsg);
+                } else {
+                    alert(errMsg);
+                }
+            }
+        });
+    }
 </script>
 
 {{-- Send Document to Order Driver Modal --}}

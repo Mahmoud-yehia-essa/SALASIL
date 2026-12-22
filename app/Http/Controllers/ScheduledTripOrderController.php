@@ -568,6 +568,13 @@ class ScheduledTripOrderController extends Controller
         }
         $order->setAttribute('assigned_drivers_list', $assignedDriversList);
 
+        $rawExt = $order->external_drivers;
+        if (is_string($rawExt)) {
+            $decodedExt = json_decode($rawExt, true);
+            $rawExt = is_array($decodedExt) ? $decodedExt : [];
+        }
+        $order->setAttribute('external_drivers_list', is_array($rawExt) ? array_values(array_filter($rawExt, 'is_array')) : []);
+
         return response()->json(['status' => 'success', 'order' => $order]);
     }
 
@@ -1034,6 +1041,87 @@ HTML;
         return response()->json([
             'status'  => 'success',
             'message' => 'Scheduled Trip Order #' . $order->id . ' status updated to ' . ucfirst($order->status)
+        ]);
+    }
+
+    /**
+     * Allow Admin to confirm delivery completion for an external driver directly from Admin Order Details modal.
+     */
+    public function ConfirmExternalDeliveryAjax(Request $request)
+    {
+        \App\Services\TransportCompanyService::ensureSchema();
+        $order = ScheduledTripOrder::find($request->input('order_id'));
+        if (!$order) {
+            return response()->json(['status' => 'error', 'message' => 'Order not found'], 404);
+        }
+
+        $targetExtId = $request->filled('ext_id') ? trim((string) $request->input('ext_id')) : null;
+        $rawExt = $order->external_drivers;
+        if (is_string($rawExt)) {
+            $decoded = json_decode($rawExt, true);
+            $rawExt = is_array($decoded) ? $decoded : [];
+        }
+        $extList = is_array($rawExt) ? array_values(array_filter($rawExt, 'is_array')) : [];
+        if (empty($extList)) {
+            return response()->json(['status' => 'error', 'message' => 'No external drivers assigned on this order.'], 422);
+        }
+
+        $updatedCount = 0;
+        foreach ($extList as $idx => $ext) {
+            if ($targetExtId === null || ($ext['ext_id'] ?? '') === $targetExtId) {
+                $extList[$idx]['status'] = 'completed';
+                $extList[$idx]['stage'] = 'delivered';
+                $extList[$idx]['completed_at'] = now()->toIso8601String();
+                $extList[$idx]['completed_by'] = 'admin';
+                $updatedCount++;
+            }
+        }
+
+        $order->external_drivers = $extList;
+
+        $required = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
+        $internalCompleted = \App\Models\ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+            ->where(function ($q) {
+                $q->where('status', 'completed')->orWhere('driver_stage', 'delivered');
+            })
+            ->count();
+        $externalCompleted = count(array_filter($extList, function ($item) {
+            return strtolower((string) ($item['status'] ?? '')) === 'completed'
+                || strtolower((string) ($item['stage'] ?? '')) === 'delivered';
+        }));
+
+        if (($internalCompleted + $externalCompleted) >= $required) {
+            $order->status = 'delivered';
+        }
+        $order->save();
+
+        try {
+            if ($order->customer_id && ($cust = User::find($order->customer_id))) {
+                $cust->notify(new \App\Notifications\CustomerActivityNotification([
+                    'title'        => 'Delivery Completed & Signed · #' . $order->order_number,
+                    'title_en'     => 'External Delivery Confirmed by Administration · #' . $order->order_number,
+                    'title_ar'     => 'تم تأكيد إتمام التسليم من الإدارة · #' . $order->order_number,
+                    'title_ur'     => 'انتظامیہ کی جانب سے ڈیلیوری مکمل होने کی تصدیق · #' . $order->order_number,
+                    'body'         => 'Salasil Administration confirmed delivery completion for your order #' . $order->order_number . '.',
+                    'body_en'      => 'Salasil Administration confirmed delivery completion for your order #' . $order->order_number . '.',
+                    'body_ar'      => 'قامت إدارة سلاسل بتأكيد إتمام تسليم شحنتك للطلب #' . $order->order_number . '.',
+                    'body_ur'      => 'سلاسل انتظامیہ نے آپ کے آرڈر #' . $order->order_number . ' کی ڈیلیوری مکمل ہونے کی تصدیق کر دی ہے۔',
+                    'type'         => 'order',
+                    'reference_id' => $order->order_number,
+                    'action_route' => '/order_tracking_screen',
+                    'metadata'     => [
+                        'order_id'     => $order->id,
+                        'order_number' => $order->order_number,
+                        'status'       => $order->status,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $ignore) {}
+
+        return response()->json([
+            'status'       => 'success',
+            'order_status' => $order->status,
+            'message'      => 'External driver delivery confirmed (' . $updatedCount . ' truck(s)) — Order status: ' . ucfirst($order->status),
         ]);
     }
 

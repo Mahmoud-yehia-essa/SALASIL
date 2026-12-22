@@ -65,22 +65,35 @@ class TransportCompanyService
                 }
             }
 
-            if (Schema::hasTable('scheduled_trip_driver_invitations') && !Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id')) {
-                Schema::table('scheduled_trip_driver_invitations', function (Blueprint $table) {
-                    $table->unsignedBigInteger('transport_company_id')->nullable()->index();
-                });
+            if (Schema::hasTable('scheduled_trip_driver_invitations')) {
+                $missingTcCol = !Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id');
+                $missingInvitedBy = !Schema::hasColumn('scheduled_trip_driver_invitations', 'invited_by');
+                if ($missingTcCol || $missingInvitedBy) {
+                    Schema::table('scheduled_trip_driver_invitations', function (Blueprint $table) use ($missingTcCol, $missingInvitedBy) {
+                        if ($missingTcCol) {
+                            $table->unsignedBigInteger('transport_company_id')->nullable()->index();
+                        }
+                        if ($missingInvitedBy) {
+                            $table->string('invited_by', 32)->nullable();
+                        }
+                    });
+                }
             }
 
             if (Schema::hasTable('scheduled_trip_orders')) {
                 $missingDur = !Schema::hasColumn('scheduled_trip_orders', 'offer_duration_hours');
                 $missingExp = !Schema::hasColumn('scheduled_trip_orders', 'offer_expires_at');
-                if ($missingDur || $missingExp) {
-                    Schema::table('scheduled_trip_orders', function (Blueprint $table) use ($missingDur, $missingExp) {
+                $missingExtDrivers = !Schema::hasColumn('scheduled_trip_orders', 'external_drivers');
+                if ($missingDur || $missingExp || $missingExtDrivers) {
+                    Schema::table('scheduled_trip_orders', function (Blueprint $table) use ($missingDur, $missingExp, $missingExtDrivers) {
                         if ($missingDur) {
                             $table->integer('offer_duration_hours')->default(24);
                         }
                         if ($missingExp) {
                             $table->timestamp('offer_expires_at')->nullable();
+                        }
+                        if ($missingExtDrivers) {
+                            $table->json('external_drivers')->nullable();
                         }
                     });
                 }

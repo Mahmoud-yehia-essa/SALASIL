@@ -23,6 +23,7 @@ class ScheduledTripOrder extends Model
 
     protected $casts = [
         'documents'         => 'array',
+        'external_drivers'  => 'array',
         'special_equipment' => 'array',
         'customs_clearance' => 'boolean',
     ];

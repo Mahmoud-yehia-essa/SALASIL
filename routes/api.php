@@ -303,6 +303,11 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/scheduled-trip-orders/{id}/documents', [ApiScheduledTripOrderController::class, 'listOrderDocuments']);
     Route::post('/scheduled-trip-orders/{id}/documents', [ApiScheduledTripOrderController::class, 'uploadOrderDocument']);
     Route::post('/scheduled-trip-orders/{id}/extend-offer', [ApiScheduledTripOrderController::class, 'extendOfferWindow']);
+    Route::post('/scheduled-trip-orders/{id}/assign-external-driver', [ApiScheduledTripOrderController::class, 'assignExternalDriver']);
+    Route::post('/scheduled-trip-orders/{id}/confirm-external-delivery', [ApiScheduledTripOrderController::class, 'confirmExternalDriverDelivery']);
+    Route::post('/scheduled-trip-orders/{id}/invite-driver-by-code', [ApiScheduledTripOrderController::class, 'inviteDriverByCode']);
+    Route::post('/scheduled-trip-orders/{id}/cancel-driver-invitation', [ApiScheduledTripOrderController::class, 'cancelDriverInvitation']);
+    Route::post('/scheduled-trip-orders/{id}/cancel-by-customer', [ApiScheduledTripOrderController::class, 'cancelOrderByCustomer']);
     Route::post('/scheduled-trip-orders', [ApiScheduledTripOrderController::class, 'store']);
     Route::post('/scheduled-trip-orders/{id}/update', [ApiScheduledTripOrderController::class, 'update']);
     Route::post('/scheduled-trip-orders/{id}/status', [ApiScheduledTripOrderController::class, 'changeStatus']);

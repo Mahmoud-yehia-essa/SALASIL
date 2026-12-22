@@ -519,6 +519,28 @@ class DriverHomeController extends Controller
         return [$driverTruckTypeId, $driverTruckSubTypeId];
     }
 
+    private function extractActiveOrderExternalDrivers(?ScheduledTripOrder $order): array
+    {
+        if (!$order) {
+            return [];
+        }
+        $raw = $order->external_drivers;
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($raw)) {
+            return [];
+        }
+        return array_values(array_filter($raw, function ($item) {
+            if (!is_array($item)) {
+                return false;
+            }
+            $st = strtolower(trim((string) ($item['status'] ?? 'accepted')));
+            return !in_array($st, ['canceled', 'cancelled'], true);
+        }));
+    }
+
     /**
      * Compute required/accepted/remaining truck slots and fleet movement readiness.
      */
@@ -532,6 +554,13 @@ class DriverHomeController extends Controller
             $completed = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
                 ->where('status', 'completed')
                 ->count();
+            $extDrivers = $this->extractActiveOrderExternalDrivers($order);
+            $extCompleted = count(array_filter($extDrivers, function ($item) {
+                return strtolower((string) ($item['status'] ?? '')) === 'completed'
+                    || strtolower((string) ($item['stage'] ?? '')) === 'delivered';
+            }));
+            $accepted += count($extDrivers);
+            $completed += $extCompleted;
             $orderStatusLower = strtolower(trim((string) ($order->status ?? '')));
             $orderAllowsLegacyDriver = !in_array($orderStatusLower, ['new', 'pending', 'canceled', 'cancelled'], true);
             if ($accepted === 0 && $order->driver_id && $orderAllowsLegacyDriver) {
@@ -763,8 +792,9 @@ class DriverHomeController extends Controller
         $invs = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
             ->whereIn('status', ['accepted', 'completed'])
             ->get();
+        $extDrivers = $this->extractActiveOrderExternalDrivers($order);
 
-        if ($invs->isEmpty()) {
+        if ($invs->isEmpty() && empty($extDrivers)) {
             return;
         }
 
@@ -772,7 +802,12 @@ class DriverHomeController extends Controller
             return $i->driver_stage ?: ($i->status === 'completed' ? 'delivered' : ($order->status ?: 'confirmed'));
         })->values();
 
-        $completedCount = $invs->filter(fn($i) => $i->status === 'completed' || $i->driver_stage === 'delivered')->count();
+        $extCompletedCount = count(array_filter($extDrivers, function ($item) {
+            return strtolower((string) ($item['status'] ?? '')) === 'completed'
+                || strtolower((string) ($item['stage'] ?? '')) === 'delivered';
+        }));
+        $completedCount = $invs->filter(fn($i) => $i->status === 'completed' || $i->driver_stage === 'delivered')->count()
+            + $extCompletedCount;
 
         if ($completedCount >= $required) {
             $order->status = 'delivered';
@@ -1191,10 +1226,50 @@ class DriverHomeController extends Controller
      */
     private function getDriverRequestBuckets(int $driverId, array $countryFilter = []): array
     {
+        \App\Services\TransportCompanyService::ensureSchema();
         $driverSettings = $this->resolveDriverAppSettings($driverId);
-        if (empty($driverSettings['available_for_trips'])) {
+        $isAvailableForBroadcast = !empty($driverSettings['available_for_trips']);
+
+        if (!$isAvailableForBroadcast) {
+            $directOnlyInvs = ScheduledTripDriverInvitation::with([
+                'scheduledTripOrder.customer.companyProfile',
+                'scheduledTripOrder.pickupCountry',
+                'scheduledTripOrder.pickupCity.country',
+                'scheduledTripOrder.dropoffCountry',
+                'scheduledTripOrder.dropoffCity',
+                'scheduledTripOrder.truckType',
+                'scheduledTripOrder.truckSubType',
+                'scheduledTripOrder.shipmentType',
+                'scheduledTripOrder.shipmentNature',
+                'scheduledTrip.route.originCountry',
+                'scheduledTrip.route.originCity.country',
+                'scheduledTrip.route.destinationCountry',
+                'scheduledTrip.route.destinationCity',
+                'scheduledTrip.truckType',
+                'scheduledTrip.truckSubType',
+                'scheduledTrip.shipmentType',
+                'scheduledTrip.shipmentNature',
+            ])
+                ->where('driver_id', $driverId)
+                ->where('status', 'pending')
+                ->when(Schema::hasColumn('scheduled_trip_driver_invitations', 'invited_by'), function ($q) {
+                    $q->where('invited_by', 'customer');
+                })
+                ->latest()
+                ->get()
+                ->filter(function ($inv) use ($driverId) {
+                    $ord = $inv->scheduledTripOrder;
+                    if ($ord && in_array(strtolower((string) $ord->status), ['delivered', 'completed', 'canceled', 'cancelled'], true)) {
+                        return false;
+                    }
+                    $explicitExp = ($ord && !empty($ord->offer_expires_at)) ? $ord->offer_expires_at : null;
+                    $win = $this->resolveDriverOfferWindow($driverId, 'inv_' . $inv->id, $inv->created_at, true, $explicitExp);
+                    return !$win['is_expired'];
+                })
+                ->values();
+
             return [
-                'invitations'    => collect(),
+                'invitations'    => $directOnlyInvs,
                 'matchingOrders' => collect(),
                 'matchingTrips'  => collect(),
             ];
@@ -1256,11 +1331,19 @@ class DriverHomeController extends Controller
                 if (!$trip && !$ord) {
                     return false;
                 }
+                if ($ord && in_array(strtolower((string) $ord->status), ['delivered', 'completed', 'canceled', 'cancelled'], true)) {
+                    return false;
+                }
 
                 $explicitExp = ($ord && !empty($ord->offer_expires_at)) ? $ord->offer_expires_at : null;
                 $win = $this->resolveDriverOfferWindow($driverId, 'inv_' . $inv->id, $inv->created_at, true, $explicitExp);
                 if ($win['is_expired']) {
                     return false;
+                }
+
+                // Direct customer invitation by driver code (DR-XXXXX) always reaches this invited driver
+                if (($inv->invited_by ?? null) === 'customer') {
+                    return true;
                 }
 
                 $itemTruckTypeId = $ord
@@ -1409,11 +1492,21 @@ class DriverHomeController extends Controller
                 $acceptedCount = $ord->driverInvitations
                     ->whereIn('status', ['accepted', 'completed'])
                     ->count();
-                if ($acceptedCount === 0 && $ord->driver_id && (int) $ord->driver_id !== $driverId) {
+                $extCount = count($this->extractActiveOrderExternalDrivers($ord));
+                $pendingDirectCutoff = now()->subHours(self::REQUEST_ACCEPT_TTL_HOURS);
+                $reservedDirectCount = $ord->driverInvitations
+                    ->filter(function ($invRow) use ($driverId, $pendingDirectCutoff) {
+                        return $invRow->status === 'pending'
+                            && ($invRow->invited_by ?? null) === 'customer'
+                            && (int) $invRow->driver_id !== (int) $driverId
+                            && (!$invRow->created_at || $invRow->created_at->gt($pendingDirectCutoff));
+                    })
+                    ->count();
+                if ($acceptedCount === 0 && $extCount === 0 && $ord->driver_id && !in_array(strtolower((string) $ord->status), ['new', 'pending'], true) && (int) $ord->driver_id !== $driverId) {
                     return false;
                 }
-                // Show order to remaining drivers / transport companies as long as fleet slots remain open
-                return ($required - $acceptedCount) > 0;
+                // Show order to remaining drivers / transport companies only while unreserved open slots remain
+                return ($required - $acceptedCount - $extCount - $reservedDirectCount) > 0;
             })->values();
         }
 
@@ -3957,11 +4050,20 @@ class DriverHomeController extends Controller
                 continue;
             }
 
+            $isDirectCustomerInvite = ($inv->invited_by ?? null) === 'customer';
+            $invCustomerName = null;
+            if ($order && $order->customer) {
+                $invCustomerName = optional($order->customer->companyProfile)->company_name
+                    ?: trim(($order->customer->fname ?? '') . ' ' . ($order->customer->lname ?? ''));
+            }
+
             $items[] = [
-                'id'                   => (string) $inv->id,
-                'trip_id'              => (string) ($trip ? $trip->id : ($order ? $order->scheduled_trip_id : '')),
-                'order_number'         => $order ? $order->order_number : null,
-                'status_tag'           => $statusTag,
+                'id'                        => $isDirectCustomerInvite ? ('inv_' . $inv->id) : (string) $inv->id,
+                'trip_id'                   => (string) ($trip ? $trip->id : ($order ? $order->scheduled_trip_id : '')),
+                'order_number'              => $order ? $order->order_number : null,
+                'status_tag'                => $statusTag,
+                'is_direct_customer_invite' => $isDirectCustomerInvite,
+                'customer_name'             => $invCustomerName,
                 'posted_ago'           => 'Posted ' . $invWin['offered_at']->diffForHumans(null, true) . ' ago',
                 'offered_at'           => $invWin['offered_at']->toIso8601String(),
                 'expires_at'           => $invWin['expires_at']->toIso8601String(),
@@ -4566,8 +4668,17 @@ class DriverHomeController extends Controller
             'driverTruck.truckModel',
         ];
 
+        // 0a. Explicit inv_{id} direct invitation lookup
+        if (preg_match('/^inv_(\d+)$/i', $cleanId, $im)) {
+            $invitation = ScheduledTripDriverInvitation::with($eagerRelations)->find((int) $im[1]);
+            if ($invitation) {
+                $order = $invitation->scheduledTripOrder;
+                $trip = $invitation->scheduledTrip;
+            }
+        }
+
         // 0. If explicit order_{id}, ORD-{id}, or STO-... order number is passed, resolve the exact ScheduledTripOrder first
-        if (preg_match('/^(?:order_|ORD-)(\d+)/i', $cleanId, $om) || str_starts_with(strtoupper($cleanId), 'STO-')) {
+        if (!$invitation && (preg_match('/^(?:order_|ORD-)(\d+)/i', $cleanId, $om) || str_starts_with(strtoupper($cleanId), 'STO-'))) {
             $orderQuery = ScheduledTripOrder::with([
                 'customer.companyProfile',
                 'pickupCountry',
@@ -4607,9 +4718,12 @@ class DriverHomeController extends Controller
                 ->first();
         }
 
-        // 2. If cleanId is numeric, try finding by invitation ID
+        // 2. If cleanId is numeric, try finding by invitation ID for this driver first
         if (!$invitation && ctype_digit($cleanId)) {
-            $invitation = ScheduledTripDriverInvitation::with($eagerRelations)->find((int) $cleanId);
+            $invitation = ScheduledTripDriverInvitation::with($eagerRelations)
+                ->where('id', (int) $cleanId)
+                ->where('driver_id', $driverId)
+                ->first();
         }
 
         // 3. Try finding by scheduled_trip_id for this driver
@@ -5013,9 +5127,10 @@ class DriverHomeController extends Controller
                 'customer_client_code'   => $customerClientCode,
                 'customer_initials'      => $customerInitials,
                 'customer_rating'        => 4.9,
-                'customer_trips_count'   => $customerTripsCount,
-                'customer_phone'         => $customerPhone,
-                'customer_email'         => $customerEmail,
+                'customer_trips_count'      => $customerTripsCount,
+                'customer_phone'            => $customerPhone,
+                'customer_email'            => $customerEmail,
+                'is_direct_customer_invite' => (bool) ($invitation && ($invitation->invited_by ?? null) === 'customer'),
             ]
         ], 200);
     }
@@ -5140,7 +5255,13 @@ class DriverHomeController extends Controller
         $targetTrip = null;
         $invitation = null;
 
-        if (preg_match('/^order_(\d+)/i', $id, $om) || str_starts_with(strtoupper($id), 'STO-')) {
+        if (preg_match('/^inv_(\d+)$/i', $id, $im)) {
+            $invitation = ScheduledTripDriverInvitation::find((int) $im[1]);
+            if ($invitation) {
+                $targetOrder = $invitation->scheduledTripOrder;
+                $targetTrip = $invitation->scheduledTrip;
+            }
+        } elseif (preg_match('/^order_(\d+)/i', $id, $om) || str_starts_with(strtoupper($id), 'STO-')) {
             $targetOrder = isset($om[1])
                 ? ScheduledTripOrder::with('scheduledTrip')->find((int) $om[1])
                 : ScheduledTripOrder::with('scheduledTrip')->where('order_number', $id)->first();
@@ -5316,8 +5437,15 @@ class DriverHomeController extends Controller
                     $required = max(1, (int) ($targetOrder->number_of_trucks ?: $targetOrder->booked_capacity ?: 1));
                     $alreadyClaimedTotal = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $targetOrder->id)
                         ->whereIn('status', ['accepted', 'completed'])
+                        ->count()
+                        + count($this->extractActiveOrderExternalDrivers($targetOrder));
+                    $reservedByDirectOthers = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $targetOrder->id)
+                        ->where('status', 'pending')
+                        ->when(Schema::hasColumn('scheduled_trip_driver_invitations', 'invited_by'), fn($q) => $q->where('invited_by', 'customer'))
+                        ->where('driver_id', '!=', $driverId)
+                        ->where('created_at', '>', now()->subHours(self::REQUEST_ACCEPT_TTL_HOURS))
                         ->count();
-                    $remainingSlots = max(0, $required - $alreadyClaimedTotal);
+                    $remainingSlots = max(0, $required - $alreadyClaimedTotal - $reservedByDirectOthers);
                     if ($remainingSlots < $requestedCount) {
                         $slotError = $remainingSlots <= 0
                             ? "All {$required} truck slot(s) for this order have already been claimed."
@@ -5424,8 +5552,15 @@ class DriverHomeController extends Controller
                     $alreadyClaimedOther = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $targetOrder->id)
                         ->whereIn('status', ['accepted', 'completed'])
                         ->where('driver_id', '!=', $driverId)
+                        ->count()
+                        + count($this->extractActiveOrderExternalDrivers($targetOrder));
+                    $reservedByDirectOthers = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $targetOrder->id)
+                        ->where('status', 'pending')
+                        ->when(Schema::hasColumn('scheduled_trip_driver_invitations', 'invited_by'), fn($q) => $q->where('invited_by', 'customer'))
+                        ->where('driver_id', '!=', $driverId)
+                        ->where('created_at', '>', now()->subHours(self::REQUEST_ACCEPT_TTL_HOURS))
                         ->count();
-                    if ($alreadyClaimedOther >= $required) {
+                    if (($alreadyClaimedOther + $reservedByDirectOthers) >= $required) {
                         $slotError = "All {$required} truck slot(s) for this order have already been claimed by other drivers.";
                         return;
                     }
@@ -5588,6 +5723,43 @@ class DriverHomeController extends Controller
             } elseif ($targetOrder) {
                 \App\Services\DriverSharedDocumentService::notifyDriverOfExistingOrderDocuments((int) $driverId, $targetOrder);
             }
+        }
+
+        if ($action === 'reject' && $invitation && ($invitation->invited_by ?? null) === 'customer' && $targetOrder && $targetOrder->customer_id) {
+            try {
+                $custUser = User::find($targetOrder->customer_id);
+                if ($custUser) {
+                    $drvObj = $user ?: User::find($driverId);
+                    $drvName = $drvObj ? (trim(($drvObj->fname ?? '') . ' ' . ($drvObj->lname ?? '')) ?: ($drvObj->client_code ?: 'Captain')) : 'Captain';
+                    $drvCodeSuffix = ($drvObj && !empty($drvObj->client_code)) ? " ({$drvObj->client_code})" : '';
+                    $ordCode = $targetOrder->order_number ?: ('STO-' . $targetOrder->id);
+                    $reasonEn = $rejectionReason ? " · Reason: {$rejectionReason}" : '';
+                    $reasonAr = $rejectionReason ? " · السبب: {$rejectionReason}" : '';
+                    $reasonUr = $rejectionReason ? " · وجہ: {$rejectionReason}" : '';
+
+                    $custUser->notify(new \App\Notifications\CustomerActivityNotification([
+                        'title'        => "Driver Declined Invitation · #{$ordCode}",
+                        'title_en'     => "Driver Declined Invitation · #{$ordCode}",
+                        'title_ar'     => "اعتذر الكابتن عن الدعوة · #{$ordCode}",
+                        'title_ur'     => "ڈرائیور نے دعوت مسترد کر دی · #{$ordCode}",
+                        'body'         => "{$drvName}{$drvCodeSuffix} declined your direct invitation for order #{$ordCode}{$reasonEn}. You can invite another driver or assign an external driver.",
+                        'body_en'      => "{$drvName}{$drvCodeSuffix} declined your direct invitation for order #{$ordCode}{$reasonEn}. You can invite another driver or assign an external driver.",
+                        'body_ar'      => "اعتذر الكابتن {$drvName}{$drvCodeSuffix} عن قبول الدعوة المباشرة للطلب #{$ordCode}{$reasonAr}. يمكنك دعوة كابتن آخر أو تعيين سائق خارجي.",
+                        'body_ur'      => "کیپٹن {$drvName}{$drvCodeSuffix} نے آرڈر #{$ordCode} کی براہِ راست دعوت مسترد کر دی{$reasonUr}۔ آپ دوسرے ڈرائیور کو مدعو کر سکتے ہیں یا بیرونی ڈرائیور مقرر کر سکتے ہیں۔",
+                        'type'         => 'order',
+                        'reference_id' => $ordCode,
+                        'action_route' => '/order_tracking_screen',
+                        'metadata'     => [
+                            'order_id'         => $targetOrder->id,
+                            'order_number'     => $ordCode,
+                            'stage'            => 'invitation_rejected',
+                            'driver_id'        => $driverId,
+                            'driver_name'      => $drvName,
+                            'rejection_reason' => $rejectionReason,
+                        ],
+                    ]));
+                }
+            } catch (\Throwable $ignoreRejectNotif) {}
         }
 
         return response()->json([

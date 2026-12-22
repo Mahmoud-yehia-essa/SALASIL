@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ScheduledTripOrder;
 use App\Models\ScheduledTrip;
+use App\Models\ScheduledTripDriverInvitation;
 use App\Models\Invoice;
 use App\Models\User;
 use App\Models\WalletTransaction;
@@ -13,6 +14,8 @@ use App\Support\TripTranslationHelper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class ScheduledTripOrderController extends Controller
 {
@@ -404,14 +407,131 @@ class ScheduledTripOrderController extends Controller
             }
         }
 
+        // Append customer-assigned external drivers (non-app drivers managed directly by customer/admin)
+        \App\Services\TransportCompanyService::ensureSchema();
+        $rawExtDrivers = $order->external_drivers;
+        if (is_string($rawExtDrivers)) {
+            $decodedExt = json_decode($rawExtDrivers, true);
+            $rawExtDrivers = is_array($decodedExt) ? $decodedExt : [];
+        }
+        $externalDrivers = is_array($rawExtDrivers) ? array_values(array_filter($rawExtDrivers, 'is_array')) : [];
+        $defaultOrderTruckType = $order->truckType ?: optional($order->scheduledTrip)->truckType;
+
+        foreach ($externalDrivers as $ext) {
+            $extStatus = strtolower(trim((string) ($ext['status'] ?? 'accepted')));
+            if ($extStatus === 'canceled' || $extStatus === 'cancelled') {
+                continue;
+            }
+            $isExtCompleted = $extStatus === 'completed' || strtolower(trim((string) ($ext['stage'] ?? ''))) === 'delivered';
+            $extStage = $isExtCompleted ? 'delivered' : ($ext['stage'] ?? 'in_transit');
+            $acceptedCount++;
+
+            $assignedDrivers[] = [
+                'slot_number'            => count($assignedDrivers) + 1,
+                'invitation_id'          => null,
+                'driver_id'              => null,
+                'is_external'            => true,
+                'ext_id'                 => $ext['ext_id'] ?? ('ext_' . count($assignedDrivers)),
+                'driver_name'            => trim((string) ($ext['driver_name'] ?? '')) ?: 'External Driver',
+                'driver_code'            => null,
+                'driver_phone'           => !empty($ext['driver_phone']) ? trim((string) $ext['driver_phone']) : null,
+                'driver_photo'           => null,
+                'driver_photo_url'       => null,
+                'is_verified'            => false,
+                'truck_plate'            => !empty($ext['truck_plate']) ? trim((string) $ext['truck_plate']) : null,
+                'truck_type_en'          => $defaultOrderTruckType->name_en ?? null,
+                'truck_type_ar'          => $defaultOrderTruckType->name_ar ?? null,
+                'truck_type_ur'          => $defaultOrderTruckType->name_ur ?? null,
+                'status'                 => $isExtCompleted ? 'completed' : 'accepted',
+                'stage'                  => $extStage,
+                'accepted_at'            => $ext['assigned_at'] ?? optional($order->updated_at)->toIso8601String(),
+                'started_at'             => $ext['assigned_at'] ?? null,
+                'completed_at'           => $ext['completed_at'] ?? null,
+                'completed_by'           => $ext['completed_by'] ?? null,
+                'refunded_driver_payout' => isset($ext['refunded_driver_payout']) ? (float) $ext['refunded_driver_payout'] : 0.0,
+                'notes'                  => $ext['notes'] ?? null,
+                'proof_of_delivery'      => $isExtCompleted ? [
+                    'id'                => null,
+                    'receiver_name'     => $ext['receiver_name'] ?? ($order->arrival_contact_name ?: null),
+                    'receiver_phone'    => $order->arrival_contact_phone ?: null,
+                    'receiver_civil_id' => null,
+                    'notes'             => $ext['delivery_notes'] ?? ($ext['notes'] ?? null),
+                    'notes_en'          => $ext['delivery_notes'] ?? ($ext['notes'] ?? null),
+                    'notes_ar'          => $ext['delivery_notes'] ?? ($ext['notes'] ?? null),
+                    'notes_ur'          => $ext['delivery_notes'] ?? ($ext['notes'] ?? null),
+                    'signature_url'     => null,
+                    'photos_urls'       => [],
+                    'delivered_at'      => $ext['completed_at'] ?? null,
+                ] : null,
+            ];
+        }
+
+        // Collect pending direct customer invitations (by DR-XXXXX code) that are still awaiting captain response
+        $allLoadedInvs = $order->relationLoaded('driverInvitations')
+            ? $order->driverInvitations
+            : $order->driverInvitations()->with(['driver.driverProfile', 'driverTruck.truckType'])->get();
+
+        $pendingCutoff = now()->subHours(24);
+        $pendingCustomerInvites = $allLoadedInvs
+            ->filter(function ($inv) use ($pendingCutoff) {
+                if ($inv->status !== 'pending') {
+                    return false;
+                }
+                if (($inv->invited_by ?? null) !== 'customer') {
+                    return false;
+                }
+                return !$inv->created_at || $inv->created_at->gt($pendingCutoff);
+            })
+            ->values()
+            ->map(function ($inv) use ($defaultOrderTruckType, $buildPhotoUrl) {
+                $drv = $inv->driver;
+                $drvName = $drv ? trim(($drv->fname ?? '') . ' ' . ($drv->lname ?? '')) : ('Driver #' . $inv->driver_id);
+                $plate = optional($inv->driverTruck)->plate_number
+                    ?: optional(optional($drv)->driverProfile)->plate_number;
+                $tType = optional($inv->driverTruck)->truckType ?: $defaultOrderTruckType;
+                $rawPh = $drv ? trim((string) ($drv->phone ?? '')) : '';
+                $cc = $drv ? preg_replace('/[^0-9]/', '', (string) ($drv->country_code ?? '')) : '';
+                $phDigits = preg_replace('/[^0-9]/', '', $rawPh);
+                $fmtPhone = ($rawPh !== '' && $cc !== '' && !str_starts_with($rawPh, '+') && !str_starts_with($rawPh, '00') && !str_starts_with($phDigits, $cc))
+                    ? ('+' . $cc . $phDigits)
+                    : ($rawPh !== '' ? $rawPh : null);
+
+                return [
+                    'invitation_id'    => $inv->id,
+                    'driver_id'        => $inv->driver_id,
+                    'driver_name'      => $drvName !== '' ? $drvName : ('Driver #' . $inv->driver_id),
+                    'driver_code'      => $drv->client_code ?? null,
+                    'driver_phone'     => $fmtPhone,
+                    'driver_photo_url' => $buildPhotoUrl($drv->photo ?? null),
+                    'is_verified'      => (bool) ($drv->is_verified ?? false),
+                    'truck_plate'      => $plate,
+                    'truck_type_en'    => $tType->name_en ?? null,
+                    'truck_type_ar'    => $tType->name_ar ?? null,
+                    'truck_type_ur'    => $tType->name_ur ?? null,
+                    'offered_price'    => (float) ($inv->offered_price ?? 0),
+                    'invited_at'       => optional($inv->created_at)->toIso8601String(),
+                    'expires_at'       => optional($inv->created_at ? $inv->created_at->copy()->addHours(24) : null)->toIso8601String(),
+                ];
+            })
+            ->values()
+            ->all();
+
         $remaining = max(0, $required - $acceptedCount);
+        $openSlots = max(0, $remaining - count($pendingCustomerInvites));
         $fleetReady = $acceptedCount >= $required || ($acceptedCount > 0 && (bool) optional($order->scheduledTrip)->fleet_override);
+        $isCancelledOrTerminal = in_array($orderStatusLower, ['delivered', 'completed', 'canceled', 'cancelled'], true);
+        $canCustomerCancel = !$isCancelledOrTerminal && $acceptedCount === 0;
+        $perTruckRefundPreview = $this->resolvePerTruckDriverRefundAmount($order, $order->scheduledTrip, $required);
 
         $order->setAttribute('fleet_required', $required);
         $order->setAttribute('fleet_accepted', $acceptedCount);
         $order->setAttribute('fleet_remaining', $remaining);
+        $order->setAttribute('fleet_open_slots', $openSlots);
         $order->setAttribute('fleet_ready', $fleetReady);
         $order->setAttribute('assigned_drivers', $assignedDrivers);
+        $order->setAttribute('pending_invitations', $pendingCustomerInvites);
+        $order->setAttribute('can_customer_cancel', $canCustomerCancel);
+        $order->setAttribute('driver_payout_per_truck', $perTruckRefundPreview);
 
         if (!empty($order->shipment_name)) {
             $shipTitleTr = TripTranslationHelper::trilingual((string) $order->shipment_name);
@@ -1391,5 +1511,1248 @@ class ScheduledTripOrderController extends Controller
             'offer_remaining_seconds' => max(0, (int) now()->diffInSeconds($newExpires, false)),
             'data'                 => $order,
         ], 200);
+    }
+
+    private function resolveOrderByLookup($id): ?ScheduledTripOrder
+    {
+        $lookup = ltrim(trim((string) $id), '#');
+        return is_numeric($lookup)
+            ? ScheduledTripOrder::find((int) $lookup)
+            : ScheduledTripOrder::where('order_number', $lookup)->first();
+    }
+
+    private function pickLocalizedMsg(Request $request, string $en, string $ar, string $ur): string
+    {
+        $raw = strtolower(substr(trim((string) ($request->input('locale') ?: $request->header('Accept-Language', 'ar'))), 0, 2));
+        if ($raw === 'ar') {
+            return $ar;
+        }
+        if ($raw === 'ur') {
+            return $ur;
+        }
+        return $en;
+    }
+
+    private function userCanManageOrder(?User $authUser, ScheduledTripOrder $order): bool
+    {
+        if (!$authUser) {
+            return false;
+        }
+        if (in_array(strtolower((string) $authUser->role), ['admin', 'super_admin', 'staff'], true)) {
+            return true;
+        }
+        return (int) $order->customer_id === (int) $authUser->id;
+    }
+
+    private function getActiveExternalDriversList(ScheduledTripOrder $order): array
+    {
+        $raw = $order->external_drivers;
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : [];
+        }
+        if (!is_array($raw)) {
+            return [];
+        }
+        return array_values(array_filter($raw, function ($item) {
+            if (!is_array($item)) {
+                return false;
+            }
+            $st = strtolower(trim((string) ($item['status'] ?? 'accepted')));
+            return !in_array($st, ['canceled', 'cancelled'], true);
+        }));
+    }
+
+    /**
+     * Compute safe per-truck driver payout refund amount (strictly capped at remaining driver pool above initial_price).
+     */
+    private function resolvePerTruckDriverRefundAmount(
+        ScheduledTripOrder $order,
+        ?ScheduledTrip $trip = null,
+        ?int $requiredSlots = null
+    ): float {
+        $required = $requiredSlots ?: max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
+        $remainingDriverPool = max(0.0, round((float) ($order->total_price ?? 0) - (float) ($order->initial_price ?? 0), 3));
+        if ($remainingDriverPool <= 0.0009) {
+            return 0.0;
+        }
+
+        $perTruck = 0.0;
+        if (isset($order->driver_price) && $order->driver_price !== null && (float) $order->driver_price > 0) {
+            $perTruck = (float) $order->driver_price;
+        } elseif ($trip && $trip->driver_price !== null && (float) $trip->driver_price > 0) {
+            $perTruck = (float) $trip->driver_price;
+        } elseif ($required > 0) {
+            $perTruck = round($remainingDriverPool / $required, 3);
+        }
+
+        if ($perTruck <= 0 && (float) ($order->trip_price ?? 0) > 0) {
+            $perTruck = (float) $order->trip_price;
+        }
+
+        return round(min($perTruck, $remainingDriverPool), 3);
+    }
+
+    /**
+     * Customer assigns an external (outside-app) driver to an unfilled truck slot and receives an
+     * instant automatic refund of that truck's driver payout back to their Salasil Wallet.
+     */
+    public function assignExternalDriver(Request $request, $id)
+    {
+        \App\Services\TransportCompanyService::ensureSchema();
+        $found = $this->resolveOrderByLookup($id);
+        if (!$found) {
+            return response()->json(['status' => false, 'message' => 'Scheduled trip order not found'], 404);
+        }
+
+        $authUser = $request->user('sanctum') ?? $request->user();
+        if (!$this->userCanManageOrder($authUser, $found)) {
+            return response()->json(['status' => false, 'message' => 'Unauthorized to modify this order.'], 403);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'driver_name'                  => 'required|string|max:180',
+            'driver_phone'                 => 'required|string|max:60',
+            'truck_plate'                  => 'nullable|string|max:60',
+            'notes'                        => 'nullable|string|max:500',
+            'cancel_pending_invitation_id' => 'nullable|integer',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Validation error',
+                'errors'  => $validator->errors(),
+            ], 422);
+        }
+
+        $driverName = trim((string) $request->input('driver_name'));
+        $driverPhone = trim((string) $request->input('driver_phone'));
+        $truckPlate = $request->filled('truck_plate') ? trim((string) $request->input('truck_plate')) : null;
+        $notes = $request->filled('notes') ? trim((string) $request->input('notes')) : null;
+        $cancelPendingInvId = $request->filled('cancel_pending_invitation_id')
+            ? (int) $request->input('cancel_pending_invitation_id')
+            : null;
+
+        $errorMsg = null;
+        $refundAmount = 0.0;
+        $newBalance = null;
+        $order = null;
+        $canceledInviteDriverId = null;
+
+        DB::transaction(function () use (
+            $found,
+            $request,
+            $driverName,
+            $driverPhone,
+            $truckPlate,
+            $notes,
+            $cancelPendingInvId,
+            &$errorMsg,
+            &$refundAmount,
+            &$newBalance,
+            &$order,
+            &$canceledInviteDriverId
+        ) {
+            $order = ScheduledTripOrder::where('id', $found->id)->lockForUpdate()->first();
+            if (!$order) {
+                $errorMsg = 'Scheduled trip order not found.';
+                return;
+            }
+
+            $statusLower = strtolower(trim((string) $order->status));
+            if (in_array($statusLower, ['delivered', 'completed', 'canceled', 'cancelled'], true)) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'Cannot assign an external driver to a completed or canceled order.',
+                    'لا يمكن تعيين سائق خارجي لطلب مكتمل أو ملغي.',
+                    'مکمل یا منسوخ شدہ آرڈر پر بیرونی ڈرائیور مقرر نہیں کیا جا سکتا۔'
+                );
+                return;
+            }
+
+            if ($cancelPendingInvId) {
+                $toCancel = ScheduledTripDriverInvitation::where('id', $cancelPendingInvId)
+                    ->where('scheduled_trip_order_id', $order->id)
+                    ->lockForUpdate()
+                    ->first();
+                if ($toCancel && $toCancel->status === 'pending') {
+                    $toCancel->status = 'canceled';
+                    $toCancel->save();
+                    $canceledInviteDriverId = (int) $toCancel->driver_id;
+                }
+            }
+
+            $required = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
+            $internalAccepted = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->whereIn('status', ['accepted', 'completed'])
+                ->count();
+            $extList = $this->getActiveExternalDriversList($order);
+
+            if (($internalAccepted + count($extList)) >= $required) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'A driver has already accepted all available truck slots for this order.',
+                    'تم بالفعل قبول جميع الشاحنات المطلوبة لهذا الطلب من قبل السائقين.',
+                    'اس آرڈر کے تمام ٹرک پہلے ہی ڈرائیورز نے قبول کر لیے ہیں۔'
+                );
+                return;
+            }
+
+            // If all remaining slots were held by pending direct invitations, cancel the oldest pending invite automatically
+            $pendingDirect = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->where('status', 'pending')
+                ->where('invited_by', 'customer')
+                ->orderBy('id', 'asc')
+                ->lockForUpdate()
+                ->get();
+
+            if (($internalAccepted + count($extList) + $pendingDirect->count()) >= $required && $pendingDirect->isNotEmpty()) {
+                $freedInv = $pendingDirect->first();
+                $freedInv->status = 'canceled';
+                $freedInv->save();
+                $canceledInviteDriverId = (int) $freedInv->driver_id;
+            }
+
+            $trip = $order->scheduled_trip_id ? ScheduledTrip::find($order->scheduled_trip_id) : null;
+            $computedRefund = $this->resolvePerTruckDriverRefundAmount($order, $trip, $required);
+            $walletTxnId = null;
+
+            if (strtolower((string) $order->payment_status) === 'paid' && $computedRefund > 0 && $order->customer_id) {
+                $lockedCustomer = User::where('id', $order->customer_id)->lockForUpdate()->first();
+                if ($lockedCustomer) {
+                    $refundAmount = $computedRefund;
+                    $lockedCustomer->increment('credit', $refundAmount);
+                    $newBalance = round((float) $lockedCustomer->fresh()->credit, 3);
+
+                    $wTxn = WalletTransaction::create([
+                        'user_id'                 => $lockedCustomer->id,
+                        'amount'                  => $refundAmount,
+                        'type'                    => 'refund',
+                        'balance_after'           => $newBalance,
+                        'description'             => 'Driver payout refund for External Driver (' . $driverName . ') on Order #' . $order->order_number,
+                        'scheduled_trip_id'       => $order->scheduled_trip_id,
+                        'scheduled_trip_order_id' => $order->id,
+                    ]);
+                    $walletTxnId = $wTxn->id;
+
+                    $order->total_price = round(max((float) ($order->initial_price ?? 0), (float) $order->total_price - $refundAmount), 3);
+
+                    $invoice = Invoice::where('scheduled_trip_order_id', $order->id)->lockForUpdate()->first();
+                    if ($invoice) {
+                        $invoice->base_amount = round(max((float) ($order->initial_price ?? 0), (float) $invoice->base_amount - $refundAmount), 2);
+                        $invoice->total_amount = round(max(0.0, (float) $invoice->base_amount + (float) $invoice->tax_amount - (float) $invoice->discount), 2);
+                        $invoice->notes = trim(($invoice->notes ? $invoice->notes . ' | ' : '') . 'Refunded ' . number_format($refundAmount, 3) . ' KWD driver payout to Salasil Wallet (External driver assigned by customer).');
+                        $invoice->save();
+                    }
+                }
+            }
+
+            $extList[] = [
+                'ext_id'                 => 'ext_' . date('YmdHis') . '_' . strtolower(Str::random(6)),
+                'driver_name'            => $driverName,
+                'driver_phone'           => $driverPhone,
+                'truck_plate'            => $truckPlate,
+                'notes'                  => $notes,
+                'status'                 => 'accepted',
+                'stage'                  => 'in_transit',
+                'refunded_driver_payout' => $refundAmount,
+                'refund_wallet_txn_id'   => $walletTxnId,
+                'assigned_by'            => 'customer',
+                'assigned_at'            => now()->toIso8601String(),
+                'completed_at'           => null,
+                'completed_by'           => null,
+            ];
+
+            $order->external_drivers = $extList;
+            if (in_array($statusLower, ['new', 'pending', ''], true)) {
+                $order->status = 'confirmed';
+            }
+            $order->save();
+        });
+
+        if ($errorMsg !== null) {
+            return response()->json([
+                'status'  => false,
+                'message' => $errorMsg,
+            ], 422);
+        }
+
+        if ($canceledInviteDriverId) {
+            $this->notifyDriverInviteCanceledByCustomer($canceledInviteDriverId, $order);
+        }
+
+        try {
+            if ($order && $order->customer_id && ($cust = User::find($order->customer_id))) {
+                if ($refundAmount > 0) {
+                    $fmtAmt = number_format($refundAmount, 3);
+                    $cust->notify(new \App\Notifications\CustomerActivityNotification([
+                        'title'        => 'Wallet Credited',
+                        'title_en'     => 'Driver Payout Refunded · +' . $fmtAmt . ' KWD',
+                        'title_ar'     => 'تم استرداد أجرة السائق للمحفظة · +' . $fmtAmt . ' د.ك',
+                        'title_ur'     => 'ڈرائیور کرایہ والٹ میں واپس · +' . $fmtAmt . ' د.ك',
+                        'body'         => "An amount of {$fmtAmt} KWD has been refunded to your Salasil Wallet after assigning external driver ({$driverName}) on order #{$order->order_number}.",
+                        'body_en'      => "An amount of {$fmtAmt} KWD has been refunded to your Salasil Wallet after assigning external driver ({$driverName}) on order #{$order->order_number}.",
+                        'body_ar'      => "تم استرداد مبلغ {$fmtAmt} د.ك تلقائياً إلى محفظة سلاسل الخاصة بك بعد تعيين السائق الخارجي ({$driverName}) للطلب #{$order->order_number}.",
+                        'body_ur'      => "آرڈر #{$order->order_number} پر بیرونی ڈرائیور ({$driverName}) مقرر کرنے کے بعد {$fmtAmt} د.ك آپ کے سلاسل والٹ میں واپس کر دیے گئے ہیں۔",
+                        'type'         => 'payment',
+                        'reference_id' => $order->order_number,
+                        'action_route' => '/order_tracking_screen',
+                        'metadata'     => [
+                            'order_id'           => $order->id,
+                            'order_number'       => $order->order_number,
+                            'refunded_amount'    => $refundAmount,
+                            'new_wallet_balance' => $newBalance,
+                        ],
+                    ]));
+                }
+            }
+        } catch (\Throwable $ignoreNotif) {}
+
+        try {
+            \App\Services\AdminNotificationService::send([
+                'type'         => 'order_update',
+                'title'        => "External Driver Assigned ({$order->order_number})",
+                'title_en'     => "External Driver Assigned ({$order->order_number})",
+                'message'      => "Customer assigned external driver {$driverName} ({$driverPhone}) on Order #{$order->order_number}"
+                    . ($refundAmount > 0 ? ' — Refunded ' . number_format($refundAmount, 3) . ' KWD driver payout to wallet.' : '.'),
+                'target_url'   => route('all.scheduled.trip.orders', [], false),
+                'icon'         => 'bx-truck',
+                'icon_bg'      => 'rgba(245, 158, 11, 0.15)',
+                'icon_color'   => '#F59E0B',
+                'status'       => 'warning',
+                'reference_id' => $order->id,
+            ]);
+        } catch (\Throwable $ignoreAdmin) {}
+
+        $order->load([
+            'scheduledTrip.route.originCountry',
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCountry',
+            'scheduledTrip.route.destinationCity',
+            'customer.companyProfile',
+            'driver',
+            'truckType',
+            'truckSubType',
+            'pickupCity',
+            'dropoffCity',
+            'invoice',
+            'proofOfDelivery',
+            'proofOfDeliveries',
+            'driverInvitations.driver.driverProfile',
+            'driverInvitations.driverTruck.truckType',
+        ]);
+        $this->attachFleetProgress($order);
+
+        return response()->json([
+            'status'             => true,
+            'message'            => $this->pickLocalizedMsg(
+                $request,
+                $refundAmount > 0
+                    ? 'External driver assigned and ' . number_format($refundAmount, 3) . ' KWD refunded to your Salasil Wallet.'
+                    : 'External driver assigned successfully.',
+                $refundAmount > 0
+                    ? 'تم تعيين السائق الخارجي بنجاح واسترداد ' . number_format($refundAmount, 3) . ' د.ك إلى محفظة سلاسل.'
+                    : 'تم تعيين السائق الخارجي بنجاح.',
+                $refundAmount > 0
+                    ? 'بیرونی ڈرائیور مقرر ہو گیا اور ' . number_format($refundAmount, 3) . ' د.ك سلاسل والٹ میں واپس کر دیے گئے۔'
+                    : 'بیرونی ڈرائیور کامیابی سے مقرر کر دیا گیا۔'
+            ),
+            'refunded_amount'    => $refundAmount,
+            'new_wallet_balance' => $newBalance,
+            'data'               => $order,
+        ], 200);
+    }
+
+    /**
+     * Confirm delivery completion for an external driver slot (by Customer from Tracking Screen or by Admin).
+     */
+    public function confirmExternalDriverDelivery(Request $request, $id)
+    {
+        \App\Services\TransportCompanyService::ensureSchema();
+        $found = $this->resolveOrderByLookup($id);
+        if (!$found) {
+            return response()->json(['status' => false, 'message' => 'Scheduled trip order not found'], 404);
+        }
+
+        $authUser = $request->user('sanctum') ?? $request->user();
+        if (!$this->userCanManageOrder($authUser, $found)) {
+            return response()->json(['status' => false, 'message' => 'Unauthorized to confirm delivery on this order.'], 403);
+        }
+
+        $isAdminActor = $authUser && in_array(strtolower((string) $authUser->role), ['admin', 'super_admin', 'staff'], true);
+        $targetExtId = $request->filled('ext_id') ? trim((string) $request->input('ext_id')) : null;
+        $receiverName = $request->filled('receiver_name') ? trim((string) $request->input('receiver_name')) : null;
+        $deliveryNotes = $request->filled('notes') ? trim((string) $request->input('notes')) : null;
+
+        $errorMsg = null;
+        $order = null;
+        $confirmedDriverName = 'External Driver';
+
+        DB::transaction(function () use (
+            $found,
+            $request,
+            $isAdminActor,
+            $targetExtId,
+            $receiverName,
+            $deliveryNotes,
+            &$errorMsg,
+            &$order,
+            &$confirmedDriverName
+        ) {
+            $order = ScheduledTripOrder::where('id', $found->id)->lockForUpdate()->first();
+            if (!$order) {
+                $errorMsg = 'Order not found.';
+                return;
+            }
+
+            $extList = $this->getActiveExternalDriversList($order);
+            if (empty($extList)) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'No external driver is assigned to this order.',
+                    'لا يوجد سائق خارجي معيّن على هذا الطلب.',
+                    'اس آرڈر پر کوئی بیرونی ڈرائیور مقرر نہیں ہے۔'
+                );
+                return;
+            }
+
+            $matchedIndex = null;
+            foreach ($extList as $idx => $ext) {
+                $isDone = strtolower((string) ($ext['status'] ?? '')) === 'completed'
+                    || strtolower((string) ($ext['stage'] ?? '')) === 'delivered';
+                if ($targetExtId !== null && ($ext['ext_id'] ?? '') === $targetExtId) {
+                    $matchedIndex = $idx;
+                    break;
+                }
+                if ($targetExtId === null && !$isDone && $matchedIndex === null) {
+                    $matchedIndex = $idx;
+                }
+            }
+
+            if ($matchedIndex === null) {
+                $matchedIndex = 0;
+            }
+
+            $confirmedDriverName = $extList[$matchedIndex]['driver_name'] ?? 'External Driver';
+            $extList[$matchedIndex]['status'] = 'completed';
+            $extList[$matchedIndex]['stage'] = 'delivered';
+            $extList[$matchedIndex]['completed_at'] = now()->toIso8601String();
+            $extList[$matchedIndex]['completed_by'] = $isAdminActor ? 'admin' : 'customer';
+            if ($receiverName !== null && $receiverName !== '') {
+                $extList[$matchedIndex]['receiver_name'] = $receiverName;
+            }
+            if ($deliveryNotes !== null && $deliveryNotes !== '') {
+                $extList[$matchedIndex]['delivery_notes'] = $deliveryNotes;
+            }
+
+            $order->external_drivers = $extList;
+
+            // Sync overall order status across internal invitations + external drivers
+            $required = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
+            $internalCompleted = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->where(function ($q) {
+                    $q->where('status', 'completed')
+                      ->orWhere('driver_stage', 'delivered');
+                })
+                ->count();
+            $externalCompleted = count(array_filter($extList, function ($item) {
+                return strtolower((string) ($item['status'] ?? '')) === 'completed'
+                    || strtolower((string) ($item['stage'] ?? '')) === 'delivered';
+            }));
+
+            if (($internalCompleted + $externalCompleted) >= $required) {
+                $order->status = 'delivered';
+                if ($order->scheduled_trip_id) {
+                    $trip = ScheduledTrip::find($order->scheduled_trip_id);
+                    if ($trip) {
+                        $isUnlimitedTrip = ((int) ($trip->number_of_trucks ?? 0) <= 0
+                            || (int) ($trip->total_capacity ?? 0) <= 0
+                            || (int) ($trip->total_capacity ?? 0) >= 999);
+                        if (!$isUnlimitedTrip) {
+                            $pendingOrders = $trip->orders()
+                                ->where('id', '!=', $order->id)
+                                ->whereNotIn('status', ['delivered', 'completed', 'canceled'])
+                                ->count();
+                            if ($pendingOrders === 0 && (int) $trip->available_capacity <= 0) {
+                                $trip->status = 'completed';
+                                $trip->save();
+                            }
+                        }
+                    }
+                }
+            } elseif (in_array(strtolower((string) $order->status), ['new', 'pending', 'confirmed'], true)) {
+                $order->status = 'in_transit';
+            }
+
+            $order->save();
+        });
+
+        if ($errorMsg !== null) {
+            return response()->json([
+                'status'  => false,
+                'message' => $errorMsg,
+            ], 422);
+        }
+
+        try {
+            \App\Services\AdminNotificationService::send([
+                'type'         => 'order_delivered',
+                'title'        => "External Delivery Confirmed ({$order->order_number})",
+                'title_en'     => "External Delivery Confirmed ({$order->order_number})",
+                'message'      => ($isAdminActor ? 'Admin' : 'Customer') . " confirmed delivery completion for external driver ({$confirmedDriverName}) on Order #{$order->order_number}.",
+                'target_url'   => route('all.scheduled.trip.orders', [], false),
+                'icon'         => 'bx-check-circle',
+                'icon_bg'      => 'rgba(16, 185, 129, 0.15)',
+                'icon_color'   => '#10B981',
+                'status'       => 'success',
+                'reference_id' => $order->id,
+            ]);
+        } catch (\Throwable $ignoreAdmin) {}
+
+        $order->load([
+            'scheduledTrip.route.originCountry',
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCountry',
+            'scheduledTrip.route.destinationCity',
+            'customer.companyProfile',
+            'driver',
+            'truckType',
+            'truckSubType',
+            'pickupCity',
+            'dropoffCity',
+            'invoice',
+            'proofOfDelivery',
+            'proofOfDeliveries',
+            'driverInvitations.driver.driverProfile',
+            'driverInvitations.driverTruck.truckType',
+        ]);
+        $this->attachFleetProgress($order);
+
+        return response()->json([
+            'status'  => true,
+            'message' => $this->pickLocalizedMsg(
+                $request,
+                'Delivery confirmed successfully.',
+                'تم تأكيد استلام وإتمام التسليم بنجاح.',
+                'ڈیلیوری مکمل ہونے کی تصدیق کامیابی سے ہو گئی۔'
+            ),
+            'data'    => $order,
+        ], 200);
+    }
+
+    /**
+     * Customer directly invites a registered Salasil driver by their code (e.g. DR-XXXXX) to an unfilled truck slot.
+     */
+    public function inviteDriverByCode(Request $request, $id)
+    {
+        \App\Services\TransportCompanyService::ensureSchema();
+        $found = $this->resolveOrderByLookup($id);
+        if (!$found) {
+            return response()->json(['status' => false, 'message' => 'Scheduled trip order not found'], 404);
+        }
+
+        $authUser = $request->user('sanctum') ?? $request->user();
+        if (!$this->userCanManageOrder($authUser, $found)) {
+            return response()->json(['status' => false, 'message' => 'Unauthorized to modify this order.'], 403);
+        }
+
+        $rawCode = trim((string) ($request->input('driver_code') ?? $request->input('code') ?? ''));
+        if ($rawCode === '') {
+            return response()->json([
+                'status'  => false,
+                'message' => $this->pickLocalizedMsg(
+                    $request,
+                    'Please enter a valid driver code (e.g. DR-12345).',
+                    'يرجى إدخال كود السائق بشكل صحيح (مثال: DR-12345).',
+                    'براہ کرم درست ڈرائیور کوڈ درج کریں (مثلاً DR-12345)۔'
+                ),
+            ], 422);
+        }
+
+        $cleanCode = ltrim($rawCode, '#');
+        if (str_starts_with($cleanCode, '{') && str_ends_with($cleanCode, '}')) {
+            $decodedQr = json_decode($cleanCode, true);
+            if (is_array($decodedQr) && !empty($decodedQr['code'])) {
+                $cleanCode = trim((string) $decodedQr['code']);
+            }
+        }
+        if (str_contains($cleanCode, 'driver/')) {
+            $cleanCode = substr($cleanCode, strpos($cleanCode, 'driver/') + 7);
+        }
+        $cleanCode = trim($cleanCode);
+
+        $targetDriver = User::where('role', 'driver')
+            ->where(function ($q) use ($cleanCode) {
+                $q->whereRaw('LOWER(client_code) = ?', [strtolower($cleanCode)]);
+                if (ctype_digit($cleanCode)) {
+                    $q->orWhereRaw('LOWER(client_code) = ?', ['dr-' . $cleanCode])
+                      ->orWhereRaw('LOWER(client_code) = ?', ['tc-' . $cleanCode])
+                      ->orWhereRaw('LOWER(client_code) = ?', ['drv-' . $cleanCode]);
+                }
+            })
+            ->with(['driverProfile', 'trucks'])
+            ->first();
+
+        if (!$targetDriver) {
+            return response()->json([
+                'status'  => false,
+                'message' => $this->pickLocalizedMsg(
+                    $request,
+                    "No registered driver found with code ({$cleanCode}).",
+                    "لم يتم العثور على سائق مسجل بهذا الكود ({$cleanCode}).",
+                    "اس کوڈ ({$cleanCode}) کے ساتھ کوئی رجسٹرڈ ڈرائیور نہیں ملا۔"
+                ),
+            ], 404);
+        }
+
+        if (strtolower((string) $targetDriver->status) !== 'active') {
+            return response()->json([
+                'status'  => false,
+                'message' => $this->pickLocalizedMsg(
+                    $request,
+                    'This driver account is currently not active.',
+                    'حساب هذا السائق غير مفعّل حالياً لاستقبال الرحلات.',
+                    'اس ڈرائیور کا اکاؤنٹ فی الحال فعال نہیں ہے۔'
+                ),
+            ], 422);
+        }
+
+        $errorMsg = null;
+        $order = null;
+        $invitation = null;
+        $offeredPrice = 0.0;
+
+        DB::transaction(function () use (
+            $found,
+            $request,
+            $targetDriver,
+            &$errorMsg,
+            &$order,
+            &$invitation,
+            &$offeredPrice
+        ) {
+            $order = ScheduledTripOrder::where('id', $found->id)->lockForUpdate()->first();
+            if (!$order) {
+                $errorMsg = 'Order not found.';
+                return;
+            }
+
+            $statusLower = strtolower(trim((string) $order->status));
+            if (in_array($statusLower, ['delivered', 'completed', 'canceled', 'cancelled'], true)) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'Cannot send a driver invitation on a completed or canceled order.',
+                    'لا يمكن إرسال دعوة سائق لطلب مكتمل أو ملغي.',
+                    'مکمل یا منسوخ شدہ آرڈر پر ڈرائیور کو دعوت نہیں بھیجی جا سکتی۔'
+                );
+                return;
+            }
+
+            $existingInv = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->where('driver_id', $targetDriver->id)
+                ->lockForUpdate()
+                ->latest()
+                ->first();
+
+            if ($existingInv && in_array($existingInv->status, ['accepted', 'completed'], true)) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'This driver is already assigned to this order.',
+                    'هذا الكابتن معيّن بالفعل على هذا الطلب.',
+                    'یہ ڈرائیور پہلے ہی اس آرڈر پر مقرر ہے۔'
+                );
+                return;
+            }
+
+            if ($existingInv && $existingInv->status === 'pending' && ($existingInv->invited_by ?? null) === 'customer' && $existingInv->created_at && $existingInv->created_at->gt(now()->subHours(24))) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'A direct invitation is already pending for this driver.',
+                    'توجد دعوة معلّقة بالفعل لهذا الكابتن بانتظار موافقته.',
+                    'اس ڈرائیور کے لیے پہلے ہی ایک دعوت منظوری کے انتظار میں ہے۔'
+                );
+                return;
+            }
+
+            $required = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
+            $internalAccepted = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->whereIn('status', ['accepted', 'completed'])
+                ->count();
+            $extCount = count($this->getActiveExternalDriversList($order));
+            $otherPendingDirect = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->where('status', 'pending')
+                ->where('invited_by', 'customer')
+                ->where('driver_id', '!=', $targetDriver->id)
+                ->where('created_at', '>', now()->subHours(24))
+                ->count();
+
+            if (($internalAccepted + $extCount + $otherPendingDirect) >= $required) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'All truck slots on this order are already assigned or have pending direct invitations.',
+                    'جميع الشاحنات المطلوبة في هذا الطلب معيّنة أو لديها دعوات مباشرة معلّقة.',
+                    'اس آرڈر کے تمام ٹرک پہلے ہی مقرر ہیں یا ان کی براہِ راست دعوت زیرِ التواء ہے۔'
+                );
+                return;
+            }
+
+            $trip = $order->scheduled_trip_id ? ScheduledTrip::find($order->scheduled_trip_id) : null;
+            if (isset($order->driver_price) && $order->driver_price !== null && (float) $order->driver_price > 0) {
+                $offeredPrice = round((float) $order->driver_price, 2);
+            } elseif ($trip && $trip->driver_price !== null && (float) $trip->driver_price > 0) {
+                $offeredPrice = round((float) $trip->driver_price, 2);
+            } elseif ($trip && (float) $trip->price > 0) {
+                $offeredPrice = round((float) $trip->price, 2);
+            } else {
+                $offeredPrice = round((float) ($order->trip_price ?? 0), 2);
+            }
+
+            $defaultTruckId = \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $targetDriver->id);
+            $hasInvitedBy = Schema::hasColumn('scheduled_trip_driver_invitations', 'invited_by');
+
+            if ($existingInv) {
+                $existingInv->scheduled_trip_id = $order->scheduled_trip_id;
+                $existingInv->driver_truck_id = $defaultTruckId ?: $existingInv->driver_truck_id;
+                $existingInv->offered_price = $offeredPrice;
+                $existingInv->channel = 'in_app';
+                if ($hasInvitedBy) {
+                    $existingInv->invited_by = 'customer';
+                }
+                $existingInv->status = 'pending';
+                $existingInv->driver_stage = null;
+                $existingInv->accepted_at = null;
+                $existingInv->rejection_reason = null;
+                $existingInv->created_at = now();
+                $existingInv->updated_at = now();
+                $existingInv->save();
+                $invitation = $existingInv;
+            } else {
+                $payload = [
+                    'scheduled_trip_id'       => $order->scheduled_trip_id,
+                    'scheduled_trip_order_id' => $order->id,
+                    'driver_id'               => $targetDriver->id,
+                    'driver_truck_id'         => $defaultTruckId,
+                    'offered_price'           => $offeredPrice,
+                    'channel'                 => 'in_app',
+                    'status'                  => 'pending',
+                    'rejection_reason'        => null,
+                ];
+                if ($hasInvitedBy) {
+                    $payload['invited_by'] = 'customer';
+                }
+                $invitation = ScheduledTripDriverInvitation::create($payload);
+            }
+        });
+
+        if ($errorMsg !== null) {
+            return response()->json([
+                'status'  => false,
+                'message' => $errorMsg,
+            ], 422);
+        }
+
+        // Send immediate trilingual notification to the invited driver in the Driver App
+        try {
+            $order->loadMissing([
+                'scheduledTrip.route.originCity',
+                'scheduledTrip.route.destinationCity',
+                'pickupCity',
+                'dropoffCity',
+                'customer.companyProfile',
+            ]);
+
+            $cust = $order->customer;
+            $customerName = $cust
+                ? (optional($cust->companyProfile)->company_name ?: trim(($cust->fname ?? '') . ' ' . ($cust->lname ?? '')))
+                : '';
+            if ($customerName === '') {
+                $customerName = 'Salasil Customer';
+            }
+
+            $origCity = $order->pickupCity ?: optional(optional($order->scheduledTrip)->route)->originCity;
+            $destCity = $order->dropoffCity ?: optional(optional($order->scheduledTrip)->route)->destinationCity;
+            $origEn = $origCity ? ($origCity->name_en ?: $origCity->name_ar) : 'Pick-Up';
+            $destEn = $destCity ? ($destCity->name_en ?: $destCity->name_ar) : 'Drop-Off';
+            $origAr = $origCity ? ($origCity->name_ar ?: $origEn) : 'التحميل';
+            $destAr = $destCity ? ($destCity->name_ar ?: $destEn) : 'التسليم';
+            $origUr = $origCity ? ($origCity->name_ur ?: $origAr) : $origAr;
+            $destUr = $destCity ? ($destCity->name_ur ?: $destAr) : $destAr;
+
+            $ordCode = $order->order_number ?: ('STO-' . $order->id);
+            $priceStr = number_format($offeredPrice, 0);
+
+            $titleEn = "Direct Trip Invitation from {$customerName} · #{$ordCode}";
+            $titleAr = "دعوة رحلة مباشرة من العميل ({$customerName}) · #{$ordCode}";
+            $titleUr = "کسٹمر ({$customerName}) کی جانب سے براہِ راست ٹرپ دعوت · #{$ordCode}";
+
+            $bodyEn = "{$customerName} invited you directly using your driver code for trip #{$ordCode} ({$origEn} → {$destEn}) · Offered payout: {$priceStr} KWD. Tap to review, accept, or reject.";
+            $bodyAr = "قام العميل ({$customerName}) بدعوتك مباشرة عبر كود السائق لتنفيذ الرحلة #{$ordCode} ({$origAr} ← {$destAr}) بأجر {$priceStr} د.ك. اضغط لعرض التفاصيل والقبول أو الرفض.";
+            $bodyUr = "کسٹمر ({$customerName}) نے آپ کے ڈرائیور کوڈ کے ذریعے ٹرپ #{$ordCode} ({$origUr} ← {$destUr}) کے لیے مدعو کیا ہے (پیشکش: {$priceStr} د.ك)۔ تفصیلات دیکھنے، قبول یا مسترد کرنے کے لیے ٹیپ کریں۔";
+
+            // Remove any older notification for the same invitation_id if re-invited so it surfaces fresh & unread
+            DB::table('notifications')
+                ->where('notifiable_id', $targetDriver->id)
+                ->where('data->metadata->invitation_id', $invitation->id)
+                ->delete();
+
+            DB::table('notifications')->insert([
+                'id'              => (string) Str::uuid(),
+                'type'            => 'App\\Notifications\\DirectCustomerTripInvitationNotification',
+                'notifiable_type' => User::class,
+                'notifiable_id'   => $targetDriver->id,
+                'data'            => json_encode([
+                    'type'                      => 'order',
+                    'is_direct_customer_invite' => true,
+                    'title'                     => $titleEn,
+                    'body'                      => $bodyEn,
+                    'title_en'                  => $titleEn,
+                    'body_en'                   => $bodyEn,
+                    'title_ar'                  => $titleAr,
+                    'body_ar'                   => $bodyAr,
+                    'title_ur'                  => $titleUr,
+                    'body_ur'                   => $bodyUr,
+                    'reference_id'              => $ordCode,
+                    'action_route'              => '/trip_request_details_screen',
+                    'metadata'                  => [
+                        'invitation_id'             => $invitation->id,
+                        'request_id'                => 'inv_' . $invitation->id,
+                        'order_id'                  => $order->id,
+                        'order_number'              => $ordCode,
+                        'trip_id'                   => $order->scheduled_trip_id,
+                        'from_city'                 => $origEn,
+                        'to_city'                   => $destEn,
+                        'price_kwd'                 => $offeredPrice,
+                        'customer_name'             => $customerName,
+                        'is_direct_customer_invite' => true,
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+                'read_at'         => null,
+                'created_at'      => now(),
+                'updated_at'      => now(),
+            ]);
+        } catch (\Throwable $ignoreDriverNotif) {}
+
+        $order->load([
+            'scheduledTrip.route.originCountry',
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCountry',
+            'scheduledTrip.route.destinationCity',
+            'customer.companyProfile',
+            'driver',
+            'truckType',
+            'truckSubType',
+            'pickupCity',
+            'dropoffCity',
+            'invoice',
+            'proofOfDelivery',
+            'proofOfDeliveries',
+            'driverInvitations.driver.driverProfile',
+            'driverInvitations.driverTruck.truckType',
+        ]);
+        $this->attachFleetProgress($order);
+
+        $drvFullName = trim(($targetDriver->fname ?? '') . ' ' . ($targetDriver->lname ?? '')) ?: ($targetDriver->client_code ?: 'Captain');
+
+        return response()->json([
+            'status'  => true,
+            'message' => $this->pickLocalizedMsg(
+                $request,
+                "Invitation sent to {$drvFullName} ({$targetDriver->client_code}). Waiting for driver confirmation.",
+                "تم إرسال دعوة الرحلة بنجاح إلى الكابتن {$drvFullName} ({$targetDriver->client_code}) وبانتظار موافقته.",
+                "کیپٹن {$drvFullName} ({$targetDriver->client_code}) کو ٹرپ کی دعوت بھیج دی گئی ہے، منظوری کا انتظار ہے۔"
+            ),
+            'data'    => $order,
+        ], 200);
+    }
+
+    /**
+     * Cancel a pending direct customer driver invitation before the driver accepts it.
+     */
+    public function cancelDriverInvitation(Request $request, $id)
+    {
+        \App\Services\TransportCompanyService::ensureSchema();
+        $found = $this->resolveOrderByLookup($id);
+        if (!$found) {
+            return response()->json(['status' => false, 'message' => 'Scheduled trip order not found'], 404);
+        }
+
+        $authUser = $request->user('sanctum') ?? $request->user();
+        if (!$this->userCanManageOrder($authUser, $found)) {
+            return response()->json(['status' => false, 'message' => 'Unauthorized to modify this order.'], 403);
+        }
+
+        $invitationId = (int) $request->input('invitation_id', 0);
+        $errorMsg = null;
+        $order = null;
+        $canceledDriverId = null;
+
+        DB::transaction(function () use ($found, $request, $invitationId, &$errorMsg, &$order, &$canceledDriverId) {
+            $order = ScheduledTripOrder::where('id', $found->id)->lockForUpdate()->first();
+            if (!$order) {
+                $errorMsg = 'Order not found.';
+                return;
+            }
+
+            $invQuery = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)->lockForUpdate();
+            if ($invitationId > 0) {
+                $invQuery->where('id', $invitationId);
+            } else {
+                $invQuery->where('status', 'pending')->where('invited_by', 'customer');
+            }
+            $inv = $invQuery->latest()->first();
+
+            if (!$inv) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'Invitation not found.',
+                    'لم يتم العثور على الدعوة المطلوبة.',
+                    'مطلوبہ دعوت نہیں ملی۔'
+                );
+                return;
+            }
+
+            if (in_array($inv->status, ['accepted', 'completed'], true)) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'Cannot cancel invitation because the driver has already accepted the trip.',
+                    'لا يمكن إلغاء الدعوة لأن الكابتن قد قَبِل الرحلة بالفعل.',
+                    'دعوت منسوخ نہیں کی جا سکتی کیونکہ ڈرائیور نے ٹرپ پہلے ہی قبول کر لیا ہے۔'
+                );
+                return;
+            }
+
+            $inv->status = 'canceled';
+            $inv->save();
+            $canceledDriverId = (int) $inv->driver_id;
+        });
+
+        if ($errorMsg !== null) {
+            return response()->json([
+                'status'  => false,
+                'message' => $errorMsg,
+            ], 422);
+        }
+
+        if ($canceledDriverId && $order) {
+            $this->notifyDriverInviteCanceledByCustomer($canceledDriverId, $order);
+        }
+
+        $order->load([
+            'scheduledTrip.route.originCountry',
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCountry',
+            'scheduledTrip.route.destinationCity',
+            'customer.companyProfile',
+            'driver',
+            'truckType',
+            'truckSubType',
+            'pickupCity',
+            'dropoffCity',
+            'invoice',
+            'proofOfDelivery',
+            'proofOfDeliveries',
+            'driverInvitations.driver.driverProfile',
+            'driverInvitations.driverTruck.truckType',
+        ]);
+        $this->attachFleetProgress($order);
+
+        return response()->json([
+            'status'  => true,
+            'message' => $this->pickLocalizedMsg(
+                $request,
+                'Driver invitation canceled successfully.',
+                'تم إلغاء دعوة الكابتن بنجاح.',
+                'ڈرائیور کی دعوت کامیابی سے منسوخ کر دی گئی۔'
+            ),
+            'data'    => $order,
+        ], 200);
+    }
+
+    /**
+     * Customer cancels the entire order BEFORE any driver accepts (0 / N accepted) with an automatic
+     * 100% full refund back to their Salasil Wallet and trip capacity restoration.
+     */
+    public function cancelOrderByCustomer(Request $request, $id)
+    {
+        \App\Services\TransportCompanyService::ensureSchema();
+        $found = $this->resolveOrderByLookup($id);
+        if (!$found) {
+            return response()->json(['status' => false, 'message' => 'Scheduled trip order not found'], 404);
+        }
+
+        $authUser = $request->user('sanctum') ?? $request->user();
+        if (!$this->userCanManageOrder($authUser, $found)) {
+            return response()->json(['status' => false, 'message' => 'Unauthorized to cancel this order.'], 403);
+        }
+
+        $reason = $request->filled('reason') ? trim((string) $request->input('reason')) : null;
+        $errorMsg = null;
+        $refundAmount = 0.0;
+        $newBalance = null;
+        $order = null;
+        $canceledInviteDriverIds = [];
+
+        DB::transaction(function () use (
+            $found,
+            $request,
+            $reason,
+            &$errorMsg,
+            &$refundAmount,
+            &$newBalance,
+            &$order,
+            &$canceledInviteDriverIds
+        ) {
+            $order = ScheduledTripOrder::where('id', $found->id)->lockForUpdate()->first();
+            if (!$order) {
+                $errorMsg = 'Order not found.';
+                return;
+            }
+
+            $statusLower = strtolower(trim((string) $order->status));
+            if (in_array($statusLower, ['canceled', 'cancelled'], true)) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'This order is already canceled.',
+                    'هذا الطلب ملغي بالفعل.',
+                    'یہ آرڈر پہلے ہی منسوخ ہو چکا ہے۔'
+                );
+                return;
+            }
+
+            if (in_array($statusLower, ['delivered', 'completed'], true)) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'Completed orders cannot be canceled.',
+                    'لا يمكن إلغاء طلب مكتمل.',
+                    'مکمل شدہ آرڈر منسوخ نہیں کیا جا سکتا۔'
+                );
+                return;
+            }
+
+            $internalAccepted = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->whereIn('status', ['accepted', 'completed'])
+                ->count();
+            $extCount = count($this->getActiveExternalDriversList($order));
+
+            if ($internalAccepted > 0 || $extCount > 0) {
+                $errorMsg = $this->pickLocalizedMsg(
+                    $request,
+                    'Cannot cancel order because a driver has already been assigned or accepted the trip.',
+                    'لا يمكن إلغاء الطلب لأن هناك سائقاً قد قَبِل الرحلة أو تم تعيينه بالفعل.',
+                    'آرڈر منسوخ نہیں کیا جا سکتا کیونکہ ایک ڈرائیور پہلے ہی مقرر ہو چکا ہے۔'
+                );
+                return;
+            }
+
+            // Cancel any pending invitations on this order
+            $pendingInvs = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
+                ->where('status', 'pending')
+                ->lockForUpdate()
+                ->get();
+            foreach ($pendingInvs as $pInv) {
+                $pInv->status = 'canceled';
+                $pInv->save();
+                if ($pInv->driver_id) {
+                    $canceledInviteDriverIds[] = (int) $pInv->driver_id;
+                }
+            }
+
+            // Restore capacity on capped scheduled trip
+            if ($order->scheduled_trip_id) {
+                $restoreUnits = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
+                $trip = ScheduledTrip::where('id', $order->scheduled_trip_id)->lockForUpdate()->first();
+                if ($trip && (int) ($trip->number_of_trucks ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) < 999) {
+                    $newCap = min((int) $trip->total_capacity, (int) $trip->available_capacity + $restoreUnits);
+                    $trip->available_capacity = $newCap;
+                    $trip->save();
+                }
+            }
+
+            // Full refund of paid order total_price back to Salasil Wallet (idempotent guard against double refund)
+            $orderTotal = round((float) ($order->total_price ?? 0), 3);
+            if (strtolower((string) $order->payment_status) === 'paid' && $orderTotal > 0 && $order->customer_id) {
+                $alreadyFullRefunded = WalletTransaction::where('user_id', $order->customer_id)
+                    ->where('scheduled_trip_order_id', $order->id)
+                    ->where('type', 'refund')
+                    ->where('description', 'like', 'Full refund for canceled%')
+                    ->exists();
+
+                if (!$alreadyFullRefunded) {
+                    $lockedCustomer = User::where('id', $order->customer_id)->lockForUpdate()->first();
+                    if ($lockedCustomer) {
+                        $refundAmount = $orderTotal;
+                        $lockedCustomer->increment('credit', $refundAmount);
+                        $newBalance = round((float) $lockedCustomer->fresh()->credit, 3);
+
+                        WalletTransaction::create([
+                            'user_id'                 => $lockedCustomer->id,
+                            'amount'                  => $refundAmount,
+                            'type'                    => 'refund',
+                            'balance_after'           => $newBalance,
+                            'description'             => 'Full refund for canceled Scheduled Trip Order #' . $order->order_number
+                                . ($reason ? (' · Reason: ' . $reason) : ''),
+                            'scheduled_trip_id'       => $order->scheduled_trip_id,
+                            'scheduled_trip_order_id' => $order->id,
+                        ]);
+                    }
+                }
+            }
+
+            $invoice = Invoice::where('scheduled_trip_order_id', $order->id)->lockForUpdate()->first();
+            if ($invoice) {
+                $invoice->status = 'canceled';
+                $invoice->notes = trim(($invoice->notes ? $invoice->notes . ' | ' : '') . 'Order canceled by customer before driver acceptance'
+                    . ($refundAmount > 0 ? (' — Full refund of ' . number_format($refundAmount, 3) . ' KWD credited to Salasil Wallet.') : '.'));
+                $invoice->save();
+            }
+
+            $order->status = 'canceled';
+            if ($reason) {
+                $order->notes = trim(($order->notes ? $order->notes . "\n" : '') . '[Canceled by Customer]: ' . $reason);
+            }
+            $order->save();
+        });
+
+        if ($errorMsg !== null) {
+            return response()->json([
+                'status'  => false,
+                'message' => $errorMsg,
+            ], 422);
+        }
+
+        foreach (array_unique($canceledInviteDriverIds) as $drvId) {
+            $this->notifyDriverInviteCanceledByCustomer((int) $drvId, $order);
+        }
+
+        try {
+            if ($order && $order->customer_id && ($cust = User::find($order->customer_id))) {
+                $fmtAmt = number_format($refundAmount, 3);
+                $cust->notify(new \App\Notifications\CustomerActivityNotification([
+                    'title'        => 'Order Status Updated #' . $order->order_number,
+                    'title_en'     => 'Order Canceled & Refunded · #' . $order->order_number,
+                    'title_ar'     => 'تم إلغاء الطلب واسترداد الرصيد · #' . $order->order_number,
+                    'title_ur'     => 'آرڈر منسوخ اور رقم واپس · #' . $order->order_number,
+                    'body'         => $refundAmount > 0
+                        ? "Your order #{$order->order_number} has been canceled and {$fmtAmt} KWD has been refunded to your Salasil Wallet."
+                        : "Your order #{$order->order_number} has been canceled.",
+                    'body_en'      => $refundAmount > 0
+                        ? "Your order #{$order->order_number} has been canceled and {$fmtAmt} KWD has been refunded to your Salasil Wallet."
+                        : "Your order #{$order->order_number} has been canceled.",
+                    'body_ar'      => $refundAmount > 0
+                        ? "تم إلغاء طلبك #{$order->order_number} بنجاح وإعادة مبلغ {$fmtAmt} د.ك بالكامل إلى محفظة سلاسل الخاصة بك."
+                        : "تم إلغاء طلبك #{$order->order_number} بنجاح.",
+                    'body_ur'      => $refundAmount > 0
+                        ? "آپ کا آرڈر #{$order->order_number} منسوخ کر دیا گیا ہے اور مکمل رقم {$fmtAmt} د.ك آپ کے سلاسل والٹ میں واپس کر دی گئی ہے۔"
+                        : "آپ کا آرڈر #{$order->order_number} منسوخ کر دیا گیا ہے۔",
+                    'type'         => 'order',
+                    'reference_id' => $order->order_number,
+                    'action_route' => '/orders_screen',
+                    'metadata'     => [
+                        'order_id'           => $order->id,
+                        'order_number'       => $order->order_number,
+                        'status'             => 'canceled',
+                        'refunded_amount'    => $refundAmount,
+                        'new_wallet_balance' => $newBalance,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $ignoreCustNotif) {}
+
+        try {
+            \App\Services\AdminNotificationService::send([
+                'type'         => 'order_canceled',
+                'title'        => "Order Canceled by Customer ({$order->order_number})",
+                'title_en'     => "Order Canceled by Customer ({$order->order_number})",
+                'message'      => "Customer canceled Order #{$order->order_number} prior to driver acceptance"
+                    . ($refundAmount > 0 ? ' — Refunded ' . number_format($refundAmount, 3) . ' KWD to Salasil Wallet.' : '.'),
+                'target_url'   => route('all.scheduled.trip.orders', [], false),
+                'icon'         => 'bx-x-circle',
+                'icon_bg'      => 'rgba(239, 68, 68, 0.15)',
+                'icon_color'   => '#EF4444',
+                'status'       => 'danger',
+                'reference_id' => $order->id,
+            ]);
+        } catch (\Throwable $ignoreAdmin) {}
+
+        $order->load([
+            'scheduledTrip.route.originCountry',
+            'scheduledTrip.route.originCity',
+            'scheduledTrip.route.destinationCountry',
+            'scheduledTrip.route.destinationCity',
+            'customer.companyProfile',
+            'driver',
+            'truckType',
+            'truckSubType',
+            'pickupCity',
+            'dropoffCity',
+            'invoice',
+            'proofOfDelivery',
+            'proofOfDeliveries',
+            'driverInvitations.driver.driverProfile',
+            'driverInvitations.driverTruck.truckType',
+        ]);
+        $this->attachFleetProgress($order);
+
+        return response()->json([
+            'status'             => true,
+            'message'            => $this->pickLocalizedMsg(
+                $request,
+                $refundAmount > 0
+                    ? 'Order canceled and ' . number_format($refundAmount, 3) . ' KWD refunded to your Salasil Wallet.'
+                    : 'Order canceled successfully.',
+                $refundAmount > 0
+                    ? 'تم إلغاء الطلب بنجاح واسترداد مبلغ ' . number_format($refundAmount, 3) . ' د.ك بالكامل إلى محفظة سلاسل.'
+                    : 'تم إلغاء الطلب بنجاح.',
+                $refundAmount > 0
+                    ? 'آرڈر منسوخ ہو گیا اور ' . number_format($refundAmount, 3) . ' د.ك مکمل طور پر سلاسل والٹ میں واپس کر دیے گئے۔'
+                    : 'آرڈر کامیابی سے منسوخ کر دیا گیا۔'
+            ),
+            'refunded_amount'    => $refundAmount,
+            'new_wallet_balance' => $newBalance,
+            'data'               => $order,
+        ], 200);
+    }
+
+    private function notifyDriverInviteCanceledByCustomer(int $driverId, ?ScheduledTripOrder $order): void
+    {
+        if ($driverId <= 0 || !$order) {
+            return;
+        }
+        try {
+            $ordCode = $order->order_number ?: ('STO-' . $order->id);
+            DB::table('notifications')
+                ->where('notifiable_id', $driverId)
+                ->where('data->metadata->order_id', $order->id)
+                ->whereNull('read_at')
+                ->update(['read_at' => now()]);
+
+            DB::table('notifications')->insert([
+                'id'              => (string) Str::uuid(),
+                'type'            => 'App\\Notifications\\DirectCustomerInvitationCanceledNotification',
+                'notifiable_type' => User::class,
+                'notifiable_id'   => $driverId,
+                'data'            => json_encode([
+                    'type'         => 'system',
+                    'title'        => "Trip Invitation Canceled · #{$ordCode}",
+                    'body'         => "The customer canceled the pending trip invitation for order #{$ordCode}.",
+                    'title_en'     => "Trip Invitation Canceled · #{$ordCode}",
+                    'body_en'      => "The customer canceled the pending trip invitation for order #{$ordCode}.",
+                    'title_ar'     => "تم إلغاء دعوة الرحلة · #{$ordCode}",
+                    'body_ar'      => "قام العميل بإلغاء دعوة الرحلة المعلّقة للطلب #{$ordCode}.",
+                    'title_ur'     => "ٹرپ کی دعوت منسوخ · #{$ordCode}",
+                    'body_ur'      => "کسٹمر نے آرڈر #{$ordCode} کی زیرِ التواء ٹرپ دعوت منسوخ کر دی ہے۔",
+                    'reference_id' => $ordCode,
+                    'action_route' => '/driver_trip_requests_screen',
+                    'metadata'     => [
+                        'order_id'     => $order->id,
+                        'order_number' => $ordCode,
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+                'read_at'         => null,
+                'created_at'      => now(),
+                'updated_at'      => now(),
+            ]);
+        } catch (\Throwable $e) {}
     }
 }
