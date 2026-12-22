@@ -4,28 +4,22 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\PaymentControlController;
-use App\Models\AppSetting;
 use Illuminate\Http\Request;
 
 class AppSettingsController extends Controller
 {
     /**
-     * Public mobile app configuration endpoint.
+     * Public mobile app configuration endpoint for Customer App & Driver App.
      * GET /api/settings/app?platform=ios|android
-     *
-     * Returns independent iOS & Android flags controlling visibility of
-     * external online payment gateways (Visa, Mastercard, KNET, Apple Pay,
-     * Add Card, and self-service online wallet top-up).
      */
     public function index(Request $request)
     {
-        $iosEnabled = PaymentControlController::toBool(
-            AppSetting::get(PaymentControlController::KEY_IOS, '1')
-        );
-
-        $androidEnabled = PaymentControlController::toBool(
-            AppSetting::get(PaymentControlController::KEY_ANDROID, '1')
-        );
+        $flags = PaymentControlController::getAllFlags();
+        $iosEnabled = $flags[PaymentControlController::KEY_IOS];
+        $androidEnabled = $flags[PaymentControlController::KEY_ANDROID];
+        $allowReviewSettlement = $flags[PaymentControlController::KEY_ALLOW_REVIEW_SETTLEMENT];
+        $driverEarningsWallet = $flags[PaymentControlController::KEY_DRIVER_EARNINGS_WALLET];
+        $driverBankWithdrawal = $flags[PaymentControlController::KEY_DRIVER_BANK_WITHDRAWAL] && $driverEarningsWallet;
 
         $platform = strtolower(trim((string) (
             $request->query('platform') ?: $request->header('X-Platform', '')
@@ -36,7 +30,7 @@ class AppSettingsController extends Controller
         } elseif ($platform === 'android') {
             $onlinePaymentsEnabled = $androidEnabled;
         } else {
-            $onlinePaymentsEnabled = $iosEnabled && $androidEnabled;
+            $onlinePaymentsEnabled = PaymentControlController::isEnabledForRequest($request);
         }
 
         return response()
@@ -47,6 +41,10 @@ class AppSettingsController extends Controller
                     'enable_online_payments_ios' => $iosEnabled,
                     'enable_online_payments_android' => $androidEnabled,
                     'online_payments_enabled' => $onlinePaymentsEnabled,
+                    'allow_review_settlement_booking' => $allowReviewSettlement,
+                    'enable_driver_bank_withdrawal' => $driverBankWithdrawal,
+                    'enable_driver_bank_withdrawal_raw' => $flags[PaymentControlController::KEY_DRIVER_BANK_WITHDRAWAL],
+                    'enable_driver_earnings_wallet' => $driverEarningsWallet,
                     'platform' => $platform !== '' ? $platform : null,
                 ],
             ], 200)

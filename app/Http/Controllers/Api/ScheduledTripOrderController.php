@@ -875,9 +875,11 @@ class ScheduledTripOrderController extends Controller
         }
         $order->status         = 'new';
         $requestedMethod       = strtolower(trim((string) ($request->payment_method ?: 'credit')));
+        $allowReviewSettlement = \App\Http\Controllers\PaymentControlController::isReviewSettlementAllowed();
+        $isSettlementRequested = in_array($requestedMethod, ['admin_settlement', 'invoice', 'postpaid', 'billing'], true);
         $isCreditPayment       = in_array($requestedMethod, ['credit', 'wallet', 'salasil_credit', 'salasil_wallet'], true);
 
-        if (!$isCreditPayment) {
+        if ($isSettlementRequested && !$allowReviewSettlement) {
             return response()->json([
                 'status'  => false,
                 'message' => 'Scheduled trip bookings can only be paid using your Salasil Credit wallet balance.',
@@ -887,8 +889,18 @@ class ScheduledTripOrderController extends Controller
             ], 422);
         }
 
-        $order->payment_method = 'credit';
-        $order->payment_status = 'paid';
+        if (!$isCreditPayment && !$isSettlementRequested) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Scheduled trip bookings can only be paid using your Salasil Credit wallet balance.',
+                'errors'  => [
+                    'payment_method' => ['Only Salasil Credit wallet payment is accepted for scheduled trip bookings.'],
+                ],
+            ], 422);
+        }
+
+        $order->payment_method = $isSettlementRequested ? 'admin_settlement' : 'credit';
+        $order->payment_status = $isSettlementRequested ? 'unpaid' : 'paid';
         $isLocalTrip = ($trip->route && strtolower((string) $trip->route->quote_type) === 'local')
             || ($order->pickup_country_id && $order->dropoff_country_id && (int) $order->pickup_country_id === (int) $order->dropoff_country_id)
             || ($trip->route && $trip->route->origin_country_id && $trip->route->destination_country_id && (int) $trip->route->origin_country_id === (int) $trip->route->destination_country_id);
@@ -953,19 +965,26 @@ class ScheduledTripOrderController extends Controller
         }
 
         $customerCredit = (float) ($customer->credit ?? 0.0);
-        if ($customerCredit < (float) $order->total_price) {
-            return response()->json([
-                'status'  => false,
-                'message' => 'Insufficient Salasil Credit balance (رصيد المحفظة غير كافٍ لتغطية ثمن الرحلة وثمن السائق)',
-                'errors'  => [
-                    'payment_method' => [
-                        'Available balance: ' . number_format($customerCredit, 3)
-                        . ' KWD, Required: ' . number_format($order->total_price, 3)
-                        . ' KWD (Trip: ' . number_format($computedTotal, 3)
-                        . ' + Driver: ' . number_format($driverPayoutTotal, 3) . ' KWD)'
+        if ($isCreditPayment && $customerCredit < (float) $order->total_price) {
+            if ($allowReviewSettlement) {
+                // Store Review fallback: seamlessly switch zero/insufficient wallet booking to Admin Settlement
+                $isCreditPayment       = false;
+                $order->payment_method = 'admin_settlement';
+                $order->payment_status = 'unpaid';
+            } else {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Insufficient Salasil Credit balance (رصيد المحفظة غير كافٍ لتغطية ثمن الرحلة وثمن السائق)',
+                    'errors'  => [
+                        'payment_method' => [
+                            'Available balance: ' . number_format($customerCredit, 3)
+                            . ' KWD, Required: ' . number_format($order->total_price, 3)
+                            . ' KWD (Trip: ' . number_format($computedTotal, 3)
+                            . ' + Driver: ' . number_format($driverPayoutTotal, 3) . ' KWD)'
+                        ]
                     ]
-                ]
-            ], 422);
+                ], 422);
+            }
         }
 
         $capacityError = null;

@@ -179,6 +179,17 @@ class PaymentController extends Controller
             ], 422);
         }
 
+        $authUser = $request->user();
+        $isAdmin = $authUser && in_array(strtolower((string) ($authUser->role ?? '')), ['admin', 'super_admin'], true);
+        if (!$isAdmin && in_array($request->payment_method, ['knet', 'credit_card', 'apple_pay'], true)) {
+            if (!\App\Http\Controllers\PaymentControlController::isEnabledForRequest($request)) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Online payment gateways are currently unavailable. Please contact Salasil administration.',
+                ], 403);
+            }
+        }
+
         $invoice = Invoice::findOrFail($request->invoice_id);
 
         $receiptUrl = $request->receipt_url ?: null;
@@ -248,6 +259,17 @@ class PaymentController extends Controller
             ], 422);
         }
 
+        $authUser = $request->user();
+        $isAdmin = $authUser && in_array(strtolower((string) ($authUser->role ?? '')), ['admin', 'super_admin'], true);
+        if (!$isAdmin && in_array($request->payment_method, ['knet', 'credit_card', 'apple_pay'], true)) {
+            if (!\App\Http\Controllers\PaymentControlController::isEnabledForRequest($request)) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Online payment gateways are currently unavailable. Please contact Salasil administration.',
+                ], 403);
+            }
+        }
+
         $receiptUrl = $payment->receipt_url;
         if ($request->hasFile('receipt')) {
             $file = $request->file('receipt');
@@ -307,6 +329,17 @@ class PaymentController extends Controller
                 'message' => 'Validation error',
                 'errors'  => $validator->errors()
             ], 422);
+        }
+
+        $authUser = $request->user();
+        $isAdmin = $authUser && in_array(strtolower((string) ($authUser->role ?? '')), ['admin', 'super_admin'], true);
+        if (!$isAdmin && in_array($request->payment_method, ['knet', 'credit_card', 'apple_pay'], true)) {
+            if (!\App\Http\Controllers\PaymentControlController::isEnabledForRequest($request)) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Online payment gateways are currently unavailable. Please contact Salasil administration.',
+                ], 403);
+            }
         }
 
         $payment->status = $request->status;

@@ -3,20 +3,27 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
+use App\Http\Controllers\PaymentControlController;
 use App\Models\AppSetting;
+use Illuminate\Http\Request;
 
 class AboutSalasilSettingController extends Controller
 {
     /**
      * Get dynamic About Salasil settings and social channels for mobile app.
      */
-    public function getSettings()
+    public function getSettings(Request $request)
     {
+        $onlinePaymentsEnabled = PaymentControlController::isEnabledForRequest($request);
+
         $website = (string) AppSetting::get('about_website', 'https://salasel.com');
         $description = (string) AppSetting::get('about_description', 'Salasel connects you with trusted carriers to ship anything, anywhere. Book trips, track shipments in real time, and manage everything from one app.');
         $terms = (string) AppSetting::get('about_terms_of_service', '');
         $privacy = (string) AppSetting::get('about_privacy_policy', '');
+
+        if (!$onlinePaymentsEnabled && $terms !== '') {
+            $terms = PaymentControlController::sanitizeGatewayMentions($terms);
+        }
 
         $socialChannels = [
             [

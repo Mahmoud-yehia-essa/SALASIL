@@ -465,7 +465,12 @@ class DriverHomeController extends Controller
                 'parent_company_phone'  => $accountMeta['parent_company_phone'],
                 'transport_company_name'=> $accountMeta['transport_company_name'],
                 'commercial_register'   => $accountMeta['commercial_register'],
-                'can_withdraw_earnings' => $accountMeta['can_withdraw_earnings'],
+                'can_withdraw_earnings' => $accountMeta['can_withdraw_earnings']
+                    && \App\Http\Controllers\PaymentControlController::isDriverBankWithdrawalEnabled()
+                    && \App\Http\Controllers\PaymentControlController::isDriverEarningsWalletEnabled(),
+                'enable_driver_bank_withdrawal' => \App\Http\Controllers\PaymentControlController::isDriverBankWithdrawalEnabled()
+                    && \App\Http\Controllers\PaymentControlController::isDriverEarningsWalletEnabled(),
+                'enable_driver_earnings_wallet' => \App\Http\Controllers\PaymentControlController::isDriverEarningsWalletEnabled(),
                 'fleet_drivers_count'   => $accountMeta['fleet_drivers_count'],
                 'fleet_trucks_count'    => $accountMeta['fleet_trucks_count'],
             ]
@@ -3000,6 +3005,14 @@ class DriverHomeController extends Controller
                 'status'  => false,
                 'message' => 'Unauthenticated driver',
             ], 401);
+        }
+
+        if (!\App\Http\Controllers\PaymentControlController::isDriverBankWithdrawalEnabled()
+            || !\App\Http\Controllers\PaymentControlController::isDriverEarningsWalletEnabled()) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'خدمة سحب الرصيد للحساب البنكي غير متاحة حالياً. يرجى التواصل مع إدارة سلاسل.',
+            ], 403);
         }
 
         $wDriver = User::find($driverId);
