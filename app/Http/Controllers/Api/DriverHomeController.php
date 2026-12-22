@@ -1514,7 +1514,7 @@ class DriverHomeController extends Controller
         $excludedForTripMatch = array_values(array_unique(array_merge($excludedTripIds, $seenTripIds, $orderCoveredTripIds)));
 
         $matchingTrips = collect();
-        if ($driverTruckTypeId) {
+        if (!empty($effectiveTypeIds)) {
             $matchingQuery = ScheduledTrip::with([
                 'route.originCountry',
                 'route.originCity.country',
@@ -1535,13 +1535,13 @@ class DriverHomeController extends Controller
                 ->whereDoesntHave('orders', function ($oq) {
                     $oq->whereNotIn('status', ['canceled', 'cancelled']);
                 })
-                ->where('truck_type_id', $driverTruckTypeId);
+                ->whereIn('truck_type_id', $effectiveTypeIds);
 
             if (!empty($excludedForTripMatch)) {
                 $matchingQuery->whereNotIn('id', $excludedForTripMatch);
             }
 
-            if ($driverTruckSubTypeId) {
+            if (!$isTransportCompany && $driverTruckSubTypeId) {
                 $matchingQuery->where(function ($q) use ($driverTruckSubTypeId) {
                     $q->whereNull('truck_sub_type_id')
                       ->orWhere('truck_sub_type_id', $driverTruckSubTypeId);
@@ -1560,6 +1560,10 @@ class DriverHomeController extends Controller
                 }
                 [$countryId, $country] = $this->resolveTripOriginCountry($trip);
                 if (!$this->matchesOriginCountry($countryId, $country, $countryFilter)) {
+                    return false;
+                }
+                $origCity = ($trip && $trip->route) ? $trip->route->originCity : null;
+                if (!$this->matchesOriginCity($origCity ? (int) $origCity->id : null, $origCity, $countryFilter)) {
                     return false;
                 }
                 $required = max(1, (int) ($trip->number_of_trucks ?: 1));
@@ -7889,8 +7893,16 @@ class DriverHomeController extends Controller
      */
     private function buildDriverTrucksList(int $driverId, ?DriverProfile $driverProfile = null): array
     {
+        $ownerIds = [$driverId];
+        if ($driverProfile && strtolower((string) $driverProfile->account_type) === 'transport_company') {
+            $ownerIds = array_values(array_unique(array_merge(
+                [$driverId],
+                \App\Services\TransportCompanyService::getCompanyDriverIds($driverId)
+            )));
+        }
+
         $trucks = DriverTruck::with(['truckType', 'truckSubType', 'truckBrand', 'truckModel'])
-            ->where('driver_id', $driverId)
+            ->whereIn('driver_id', $ownerIds)
             ->orderByDesc('is_default')
             ->orderByDesc('id')
             ->get();
