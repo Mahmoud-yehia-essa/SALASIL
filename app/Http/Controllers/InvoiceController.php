@@ -60,7 +60,7 @@ class InvoiceController extends Controller
             'pending_amount' => Invoice::where('status', 'unpaid')->sum('total_amount'),
         ];
 
-        $customers = User::whereIn('role', ['user', 'customer'])->orderBy('fname', 'asc')->get(['id', 'fname', 'lname', 'email', 'phone']);
+        $customers = User::whereIn('role', ['user', 'customer', 'individual_customer', 'company_customer'])->orderBy('fname', 'asc')->get(['id', 'fname', 'lname', 'email', 'phone']);
 
         return view('admin.backend.invoice.all_invoices', compact('invoices', 'stats', 'customers'));
     }

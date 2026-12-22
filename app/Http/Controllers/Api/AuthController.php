@@ -94,9 +94,8 @@ class AuthController extends Controller
                 'phone'           => 'nullable|string|max:255',
                 'secondary_phone' => 'nullable|string|max:50',
                 'password'        => 'required|string|min:6',
-                'role'            => 'required|in:individual_customer,company_customer,driver,admin',
+                'role'            => 'required|in:individual_customer,company_customer,driver',
                 'app_type'        => 'nullable|in:customer,driver',
-                'status'          => 'nullable|in:active,inactive,pending,banned',
                 'country_code'    => 'nullable|string|max:10',
                 'country_id'      => 'nullable|exists:countries,id',
                 'city_id'         => 'nullable|exists:cities,id',
@@ -299,7 +298,7 @@ class AuthController extends Controller
             $user->secondary_phone = $request->filled('secondary_phone') ? trim($request->secondary_phone) : null;
             $user->password        = Hash::make($request->password);
             $user->role            = $request->role;
-            $user->status          = $request->status ?? 'pending';
+            $user->status          = 'pending';
             $user->country_code    = $request->country_code ?? '+966';
             $user->country_id      = $request->filled('country_id') ? (int) $request->country_id : null;
             $user->city_id         = $request->filled('city_id') ? (int) $request->city_id : null;
@@ -899,10 +898,13 @@ class AuthController extends Controller
             }
 
             if ($user->driverProfile) {
-                foreach (['civil_id_front', 'civil_id_back', 'driving_license_front', 'driving_license_back', 'passport_image', 'truck_registration'] as $field) {
-                    $path = $user->driverProfile->$field;
-                    if (!empty($path) && file_exists(public_path($path))) {
-                        @unlink(public_path($path));
+                foreach (['civil_id_photo', 'license_photo', 'passport_photo', 'truck_registration_photo'] as $field) {
+                    $fileName = $user->driverProfile->$field;
+                    if (!empty($fileName)) {
+                        $relPath = str_contains($fileName, '/') ? $fileName : ('upload/driver_docs/' . $fileName);
+                        if (file_exists(public_path($relPath))) {
+                            @unlink(public_path($relPath));
+                        }
                     }
                 }
             }

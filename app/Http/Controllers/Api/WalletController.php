@@ -280,23 +280,34 @@ class WalletController extends Controller
             ], 422);
         }
 
-        $userId = $request->user_id;
-        $amount = (float) $request->amount;
+        $userId = (int) $request->user_id;
+        $amount = round((float) $request->amount, 3);
         $type   = $request->type;
 
-        // Enforce per-platform online payment control on mobile self-service deposits
-        // (Admin panel web controller & admin role users are never blocked)
         $authUser = $request->user();
         $isAdmin = $authUser && in_array(strtolower((string) ($authUser->role ?? '')), ['admin', 'super_admin'], true);
-        if (!$isAdmin && $type === 'deposit') {
+
+        // Non-admin mobile users can ONLY perform enabled self-service deposits into their own wallet
+        if (!$isAdmin) {
+            if (!$authUser || (int) $authUser->id !== $userId || $type !== 'deposit') {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Unauthorized wallet transaction request.',
+                ], 403);
+            }
+
             $platform = strtolower(trim((string) (
                 $request->input('platform')
                 ?: $request->query('platform')
                 ?: $request->header('X-Platform', '')
             )));
 
-            if (in_array($platform, ['ios', 'android'], true)
-                && !\App\Http\Controllers\PaymentControlController::isEnabledForPlatform($platform)) {
+            $isPlatformAllowed = in_array($platform, ['ios', 'android'], true)
+                ? \App\Http\Controllers\PaymentControlController::isEnabledForPlatform($platform)
+                : (\App\Http\Controllers\PaymentControlController::isEnabledForPlatform('ios')
+                    && \App\Http\Controllers\PaymentControlController::isEnabledForPlatform('android'));
+
+            if (!$isPlatformAllowed) {
                 return response()->json([
                     'status'  => false,
                     'message' => 'Online wallet top-up is currently unavailable. Please contact Salasil administration to recharge your wallet.',
@@ -304,30 +315,34 @@ class WalletController extends Controller
             }
         }
 
-        // Fetch last balance
-        $lastTxn = WalletTransaction::where('user_id', $userId)->latest('id')->first();
-        $currentBalance = $lastTxn ? (float) $lastTxn->balance_after : 0.00;
+        $txn = \Illuminate\Support\Facades\DB::transaction(function () use ($userId, $amount, $type, $request) {
+            $targetUser = User::where('id', $userId)->lockForUpdate()->first();
+            $lastTxn = WalletTransaction::where('user_id', $userId)->latest('id')->first();
+            $currentBalance = $lastTxn ? (float) $lastTxn->balance_after : (float) ($targetUser->credit ?? 0.00);
 
-        if (in_array($type, ['deposit', 'trip_earnings', 'refund'])) {
-            $newBalance = $currentBalance + $amount;
-        } else {
-            $newBalance = $currentBalance - $amount;
-        }
+            if (in_array($type, ['deposit', 'trip_earnings', 'refund'])) {
+                $newBalance = round($currentBalance + $amount, 3);
+            } else {
+                $newBalance = round($currentBalance - $amount, 3);
+            }
 
-        $txn = WalletTransaction::create([
-            'user_id'           => $userId,
-            'amount'            => $amount,
-            'type'              => $type,
-            'balance_after'     => $newBalance,
-            'description'       => $request->description ?: (ucfirst(str_replace('_', ' ', $type)) . ' transaction'),
-            'shipment_id'       => $request->shipment_id ?: null,
-            'scheduled_trip_id' => $request->scheduled_trip_id ?: null,
-        ]);
-        $targetUser = User::find($userId);
-        if ($targetUser) {
-            $targetUser->credit = $newBalance;
-            $targetUser->save();
-        }
+            $createdTxn = WalletTransaction::create([
+                'user_id'           => $userId,
+                'amount'            => $amount,
+                'type'              => $type,
+                'balance_after'     => $newBalance,
+                'description'       => $request->description ?: (ucfirst(str_replace('_', ' ', $type)) . ' transaction'),
+                'shipment_id'       => $request->shipment_id ?: null,
+                'scheduled_trip_id' => $request->scheduled_trip_id ?: null,
+            ]);
+
+            if ($targetUser) {
+                $targetUser->credit = $newBalance;
+                $targetUser->save();
+            }
+
+            return $createdTxn;
+        });
 
 
         $txn->load(['user:id,fname,lname,email,phone,client_code']);
@@ -344,6 +359,11 @@ class WalletController extends Controller
      */
     public function updateTransaction(Request $request, $id)
     {
+        $authUser = $request->user();
+        if (!$authUser || !in_array(strtolower((string) ($authUser->role ?? '')), ['admin', 'super_admin'], true)) {
+            return response()->json(['status' => false, 'message' => 'Administrator access required.'], 403);
+        }
+
         $txn = WalletTransaction::find($id);
         if (!$txn) {
             return response()->json([
@@ -398,8 +418,13 @@ class WalletController extends Controller
     /**
      * Delete transaction and recalculate user ledger.
      */
-    public function deleteTransaction($id)
+    public function deleteTransaction(Request $request, $id)
     {
+        $authUser = $request->user();
+        if (!$authUser || !in_array(strtolower((string) ($authUser->role ?? '')), ['admin', 'super_admin'], true)) {
+            return response()->json(['status' => false, 'message' => 'Administrator access required.'], 403);
+        }
+
         $txn = WalletTransaction::find($id);
         if (!$txn) {
             return response()->json([
@@ -430,12 +455,18 @@ class WalletController extends Controller
         foreach ($txns as $t) {
             $amt = (float) $t->amount;
             if (in_array($t->type, ['deposit', 'trip_earnings', 'refund'])) {
-                $runningBalance += $amt;
+                $runningBalance = round($runningBalance + $amt, 3);
             } else {
-                $runningBalance -= $amt;
+                $runningBalance = round($runningBalance - $amt, 3);
             }
             $t->balance_after = $runningBalance;
             $t->save();
+        }
+
+        $targetUser = User::find($userId);
+        if ($targetUser) {
+            $targetUser->credit = round($runningBalance, 3);
+            $targetUser->save();
         }
     }
 }

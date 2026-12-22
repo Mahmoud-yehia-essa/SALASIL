@@ -298,7 +298,7 @@ class DriverLookupController extends Controller
             ], 422);
         }
 
-        // 1. Identify customer
+        // 1. Identify authenticated customer (never fallback to demo user or arbitrary user_id)
         $user = $request->user('sanctum') ?? $request->user();
         if (!$user) {
             $bearerToken = $request->bearerToken();
@@ -309,28 +309,23 @@ class DriverLookupController extends Controller
                 }
             }
         }
-        if (!$user && $request->filled('user_id')) {
-            $user = User::find($request->user_id);
-        }
-        if (!$user) {
-            // Default to company_customer user ID 12 (mahmoudessa)
-            $user = User::where('id', 12)->first() ?? User::where('role', 'company_customer')->first();
-        }
 
         if (!$user) {
             return response()->json([
                 'status'  => false,
-                'message' => 'Customer account not found',
-            ], 404);
+                'message' => 'Authentication required to complete payment.',
+            ], 401);
         }
 
-        // 2. Identify driver
-        $driverId = $request->driver_id;
+        // 2. Identify driver (must exist before touching customer wallet)
+        $driverId = trim((string) $request->driver_id);
         $driver = User::where('role', 'driver')
             ->where(function ($q) use ($driverId) {
                 $q->where('id', $driverId)
                   ->orWhere('client_code', $driverId)
                   ->orWhere('client_code', 'DR-' . $driverId)
+                  ->orWhere('client_code', 'TC-' . $driverId)
+                  ->orWhere('client_code', 'DRV-' . $driverId)
                   ->orWhereHas('driverProfile', function ($dp) use ($driverId) {
                       $dp->where('id', $driverId);
                   });
@@ -339,15 +334,30 @@ class DriverLookupController extends Controller
             ->first();
 
         if (!$driver && is_numeric($driverId)) {
-            $driver = User::where('role', 'driver')->find($driverId);
+            $driver = User::where('role', 'driver')->with('driverProfile')->find((int) $driverId);
         }
 
-        $amount = (float) $request->amount;
-        $paymentMethod = strtolower($request->payment_method);
-        $note = $request->filled('note') ? trim($request->note) : null;
-        $driverName = $driver ? ($driver->fname . ' ' . ($driver->lname ?? '')) : "Driver #{$driverId}";
-        $driverCode = $driver ? ($driver->client_code ?? "DR-{$driverId}") : "DR-{$driverId}";
+        if (!$driver) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Driver account not found.',
+            ], 404);
+        }
 
+        if ((int) $driver->id === (int) $user->id) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Cannot transfer payment to the same account.',
+            ], 422);
+        }
+
+        $amount = round((float) $request->amount, 3);
+        $paymentMethod = strtolower(trim((string) $request->payment_method));
+        $note = $request->filled('note') ? trim($request->note) : null;
+        $driverName = trim(($driver->fname ?? '') . ' ' . ($driver->lname ?? '')) ?: "Driver #{$driver->id}";
+        $driverCode = $driver->client_code ?? "DR-{$driver->id}";
+
+        $beneficiaryId = \App\Services\TransportCompanyService::resolvePayoutBeneficiaryUserId((int) $driver->id);
         $txnId = (string) (2147000000 + mt_rand(100000, 999999));
 
         DB::beginTransaction();
@@ -357,11 +367,12 @@ class DriverLookupController extends Controller
             $newCustomerBalance = null;
             $driverNewBalance = null;
 
-            // 3. Process Salasil Wallet deduction
+            // 3. Process Salasil Wallet deduction atomically under row locks
             if ($paymentMethod === 'wallet' || $paymentMethod === 'salasil_wallet') {
-                $lastTxn = WalletTransaction::where('user_id', $user->id)->latest('id')->first();
-                $currentBalance = $lastTxn ? (float) $lastTxn->balance_after : (float) ($user->credit ?? 0.00);
+                $lockedUser = User::where('id', $user->id)->lockForUpdate()->first();
+                $beneficiary = User::with('driverProfile')->where('id', $beneficiaryId)->lockForUpdate()->first() ?: $driver;
 
+                $currentBalance = (float) ($lockedUser->credit ?? 0.00);
                 if ($currentBalance < $amount) {
                     DB::rollBack();
                     return response()->json([
@@ -371,19 +382,16 @@ class DriverLookupController extends Controller
                 }
 
                 $newCustomerBalance = round($currentBalance - $amount, 3);
+                $lockedUser->credit = $newCustomerBalance;
+                $lockedUser->save();
 
-                // Update customer credit column in users table
-                $user->credit = $newCustomerBalance;
-                $user->save();
-
-                // Build clear description for Customer Wallet Activity
                 $description = "Payment to driver: {$driverName} ({$driverCode})";
                 if ($note) {
                     $description .= " - {$note}";
                 }
 
                 $customerTxn = WalletTransaction::create([
-                    'user_id'           => $user->id,
+                    'user_id'           => $lockedUser->id,
                     'amount'            => $amount,
                     'type'              => 'withdrawal',
                     'balance_after'     => $newCustomerBalance,
@@ -392,30 +400,32 @@ class DriverLookupController extends Controller
                     'scheduled_trip_id' => null,
                 ]);
 
-                // Credit the driver's wallet
-                if ($driver) {
-                    $driverLastTxn = WalletTransaction::where('user_id', $driver->id)->latest('id')->first();
-                    $driverCurrentBalance = $driverLastTxn ? (float) $driverLastTxn->balance_after : (float) ($driver->credit ?? 0.00);
-                    $driverNewBalance = round($driverCurrentBalance + $amount, 3);
+                $driverCurrentBalance = (float) ($beneficiary->credit ?? 0.00);
+                $driverNewBalance = round($driverCurrentBalance + $amount, 3);
 
-                    $driver->credit = $driverNewBalance;
-                    $driver->save();
+                $beneficiary->credit = $driverNewBalance;
+                $beneficiary->save();
 
-                    if ($driver->driverProfile) {
-                        $driver->driverProfile->wallet_balance = $driverNewBalance;
-                        $driver->driverProfile->save();
-                    }
-
-                    $driverTxn = WalletTransaction::create([
-                        'user_id'           => $driver->id,
-                        'amount'            => $amount,
-                        'type'              => 'trip_earnings',
-                        'balance_after'     => $driverNewBalance,
-                        'description'       => "Payment received from {$user->fname} ({$user->client_code})" . ($note ? " - {$note}" : ''),
-                        'shipment_id'       => null,
-                        'scheduled_trip_id' => null,
-                    ]);
+                if ($beneficiary->driverProfile) {
+                    $beneficiary->driverProfile->wallet_balance = $driverNewBalance;
+                    $beneficiary->driverProfile->save();
                 }
+
+                $execNote = ((int) $beneficiary->id !== (int) $driver->id)
+                    ? " (via {$driverName} [{$driverCode}])"
+                    : '';
+
+                $driverTxn = WalletTransaction::create([
+                    'user_id'           => $beneficiary->id,
+                    'amount'            => $amount,
+                    'type'              => 'trip_earnings',
+                    'balance_after'     => $driverNewBalance,
+                    'description'       => "Payment received from {$lockedUser->fname} ({$lockedUser->client_code}){$execNote}" . ($note ? " - {$note}" : ''),
+                    'shipment_id'       => null,
+                    'scheduled_trip_id' => null,
+                ]);
+
+                $driver = $beneficiary;
             }
 
             DB::commit();

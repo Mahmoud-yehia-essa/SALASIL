@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\AppMaintenance;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class AppMaintenanceController extends Controller
 {
@@ -26,9 +27,9 @@ class AppMaintenanceController extends Controller
             ], 422);
         }
 
-        $record = AppMaintenance::where('app_type', $appType)
-            ->where('platform', $platform)
-            ->first();
+        $record = Schema::hasTable('app_maintenances')
+            ? AppMaintenance::where('app_type', $appType)->where('platform', $platform)->first()
+            : null;
 
         if (!$record) {
             return response()

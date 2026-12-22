@@ -541,7 +541,7 @@ html.light-theme .wal-tab-btn.active {
                 <select name="role" class="form-select" onchange="document.getElementById('filterForm').submit()">
                     <option value="">All Account Types (Companies / Individuals / Drivers)</option>
                     <option value="company_customer" {{ request('role') === 'company_customer' ? 'selected' : '' }}>Company Customers</option>
-                    <option value="customer" {{ request('role') === 'customer' ? 'selected' : '' }}>Individual Customers</option>
+                    <option value="individual_customer" {{ in_array(request('role'), ['customer', 'individual_customer'], true) ? 'selected' : '' }}>Individual Customers</option>
                     <option value="driver" {{ request('role') === 'driver' ? 'selected' : '' }}>Drivers</option>
                 </select>
             </div>

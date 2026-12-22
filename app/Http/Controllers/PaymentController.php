@@ -65,7 +65,7 @@ class PaymentController extends Controller
             'total_collected'=> Payment::where('status', 'completed')->sum('amount'),
         ];
 
-        $customers = User::whereIn('role', ['user', 'customer'])->orderBy('fname', 'asc')->get(['id', 'fname', 'lname', 'email']);
+        $customers = User::whereIn('role', ['user', 'customer', 'individual_customer', 'company_customer'])->orderBy('fname', 'asc')->get(['id', 'fname', 'lname', 'email']);
 
         return view('admin.backend.payment.all_payments', compact('payments', 'stats', 'customers'));
     }

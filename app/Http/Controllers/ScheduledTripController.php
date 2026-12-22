@@ -381,6 +381,10 @@ class ScheduledTripController extends Controller
         $trip->status = $request->status;
         $trip->save();
 
+        if (strtolower((string) $trip->status) === 'completed') {
+            \App\Services\OrderFinancialSettlementService::syncTripCompletionFinancials($trip);
+        }
+
         return response()->json([
             'status'  => 'success',
             'message' => 'Trip status updated to ' . ucfirst(str_replace('_', ' ', $request->status)) . '.'

@@ -100,7 +100,9 @@ class UserController extends Controller
         $user->role = $request->role;
         $user->status = $request->status;
         $user->is_verified = $request->has('is_verified') ? (bool) $request->is_verified : false;
-        $user->credit = $request->filled('credit') ? (float) $request->credit : 0.00;
+        if ($request->filled('credit')) {
+            $user->credit = (float) $request->credit;
+        }
         $user->country_code = $request->country_code ?? '+966';
         $user->country_id = $request->country_id ? $request->country_id : null;
         $user->city_id = $request->city_id ? $request->city_id : null;
@@ -398,7 +400,9 @@ class UserController extends Controller
         $user->role = $request->role;
         $user->status = $request->status;
         $user->is_verified = $request->has('is_verified') ? (bool) $request->is_verified : false;
-        $user->credit = $request->filled('credit') ? (float) $request->credit : 0.00;
+        if ($request->filled('credit')) {
+            $user->credit = (float) $request->credit;
+        }
         $user->country_id = $request->country_id ? $request->country_id : null;
         $user->city_id = $request->city_id ? $request->city_id : null;
         $user->dateofbirth = $request->dateofbirth;
@@ -660,12 +664,12 @@ $user->save();
      */
     public function ToggleVerificationAjax(Request $request)
     {
-        $oldCreditVal = (float) $user->credit;
         $userId = $request->input('user_id') ?? $request->input('id');
         $user = User::find($userId);
         if (!$user) {
             return response()->json(['status' => 'error', 'message' => 'User not found.'], 404);
         }
+        $oldCreditVal = (float) ($user->credit ?? 0);
 
         $user->is_verified = !$user->is_verified;
         if ($request->filled('credit')) {
@@ -761,10 +765,13 @@ $user->save();
 
         // 3. Delete driver documents from storage
         if ($user->driverProfile) {
-            foreach (['civil_id_front', 'civil_id_back', 'driving_license_front', 'driving_license_back', 'passport_image', 'truck_registration'] as $field) {
-                $path = $user->driverProfile->$field;
-                if (!empty($path) && file_exists(public_path($path))) {
-                    @unlink(public_path($path));
+            foreach (['civil_id_photo', 'license_photo', 'passport_photo', 'truck_registration_photo'] as $field) {
+                $fileName = $user->driverProfile->$field;
+                if (!empty($fileName)) {
+                    $relPath = str_contains($fileName, '/') ? $fileName : ('upload/driver_docs/' . $fileName);
+                    if (file_exists(public_path($relPath))) {
+                        @unlink(public_path($relPath));
+                    }
                 }
             }
         }
@@ -803,6 +810,23 @@ $user->save();
             $doc->rejection_reason = null;
         }
         $doc->save();
+
+        try {
+            $docOwner = User::find($doc->user_id);
+            if ($docOwner && in_array($doc->status, ['approved', 'rejected'], true)) {
+                $docTitle = $doc->title ?: 'Company Document';
+                $isApproved = $doc->status === 'approved';
+                $docOwner->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => 'system',
+                    'title'        => $isApproved ? "Document Verified · {$docTitle}" : "Document Rejected · {$docTitle}",
+                    'body'         => $isApproved
+                        ? "Your uploaded document ({$docTitle}) has been verified and approved by Salasil Administration."
+                        : "Your uploaded document ({$docTitle}) requires re-upload. Reason: {$doc->rejection_reason}",
+                    'reference_id' => 'DOC-' . $doc->id,
+                    'action_route' => '/company_documents_screen',
+                ]));
+            }
+        } catch (\Throwable $e) {}
 
         return response()->json([
             'status' => true,

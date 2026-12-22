@@ -47,6 +47,12 @@ class ScheduledTripOrderController extends Controller
             'driverInvitations.driverTruck.truckType',
         ])->latest();
 
+        // Scope non-admin customer requests strictly to their own orders
+        $authUser = $request->user('sanctum') ?? $request->user();
+        if ($authUser && in_array(strtolower((string) ($authUser->role ?? '')), ['individual_customer', 'company_customer', 'customer', 'user'], true)) {
+            $query->where('customer_id', $authUser->id);
+        }
+
         // Filters
         if ($request->filled('status')) {
             $query->where('status', $request->status);
@@ -1326,14 +1332,10 @@ class ScheduledTripOrderController extends Controller
         $order->status = $request->status;
         $order->save();
 
-        // Restore capacity if canceling an active/new order for the first time (only for capped trips)
         if ($request->status === 'canceled' && $previousStatus !== 'canceled') {
-            $restoreUnits = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
-            $trip = ScheduledTrip::find($order->scheduled_trip_id);
-            if ($trip && (int) ($trip->number_of_trucks ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) < 999) {
-                $newCap = min((int) $trip->total_capacity, (int) $trip->available_capacity + $restoreUnits);
-                $trip->update(['available_capacity' => $newCap]);
-            }
+            \App\Services\OrderFinancialSettlementService::refundCanceledOrderIfPaid($order, $order->scheduledTrip, true);
+        } else {
+            \App\Services\OrderFinancialSettlementService::syncOrderStatusFinancials($order, (string) $order->status, $previousStatus);
         }
         try {
             if ($order->customer_id && ($statusUser = User::find($order->customer_id))) {

@@ -388,21 +388,51 @@ class ScheduledTripOrderController extends Controller
         $order->loading_contact       = trim($request->loading_contact_name . ' — ' . $request->loading_contact_phone, ' — ') ?: '—';
         $order->arrival_contact       = trim($request->arrival_contact_name . ' — ' . $request->arrival_contact_phone, ' — ') ?: '—';
 
-        // Step 7 — Pricing & Capacity
-        $tripPrice     = (float) $trip->price;
-        $bookedUnits   = max(1, (int) $request->booked_capacity);
-        $computedTotal = $tripPrice * $bookedUnits;
+        // Step 7 — Pricing & Capacity (aligned with API ScheduledTripOrderController::store)
+        $tripPrice   = (float) $trip->price;
+        $bookedUnits = max(1, (int) ($request->number_of_trucks ?: $request->booked_capacity ?: 1));
+        $order->number_of_trucks = $bookedUnits;
+        $order->booked_capacity  = $bookedUnits;
 
-        $order->trip_price      = $tripPrice;
-        $order->booked_capacity = $bookedUnits;
-        $order->initial_price   = $request->initial_price ?: $computedTotal;
-        $order->total_price     = $request->total_price ?: ($request->initial_price ?: $computedTotal);
+        $effectiveDriverPrice = $request->filled('driver_price') && (float) $request->driver_price > 0
+            ? (float) $request->driver_price
+            : ((float) ($trip->driver_price ?? 0) > 0 ? (float) $trip->driver_price : $tripPrice);
+        $order->driver_price = $effectiveDriverPrice;
+        $order->driver_payment_type = in_array($request->driver_payment_type, ['full_after', 'split_50_50'], true)
+            ? $request->driver_payment_type
+            : (in_array($trip->driver_payment_type, ['full_after', 'split_50_50'], true) ? $trip->driver_payment_type : 'full_after');
+
+        $additionsSum = 0.0;
+        $rawAdditions = $trip->pricing_additions;
+        if (is_string($rawAdditions)) {
+            $rawAdditions = json_decode($rawAdditions, true);
+        }
+        if (is_array($rawAdditions)) {
+            foreach ($rawAdditions as $addItem) {
+                $additionsSum += (float) ($addItem['amount'] ?? $addItem['price'] ?? 0);
+            }
+        }
+        $computedTotal     = ($tripPrice * $bookedUnits) + $additionsSum;
+        $driverPayoutTotal = $effectiveDriverPrice * $bookedUnits;
+        $fullOrderTotal    = round($computedTotal + $driverPayoutTotal, 3);
+
+        $order->trip_price    = $tripPrice;
+        $order->initial_price = $request->filled('initial_price') ? (float) $request->initial_price : $computedTotal;
+        $order->total_price   = $request->filled('total_price') ? (float) $request->total_price : $fullOrderTotal;
 
         // Status Defaults
         $order->status            = 'new';
         $order->payment_method    = $request->payment_method ?: 'cash';
         $isCreditPayment          = in_array(strtolower($order->payment_method), ['credit', 'wallet']);
-        $order->payment_status    = $isCreditPayment ? 'paid' : ($request->payment_status ?: 'unpaid');
+        $customer                 = $order->customer_id ? User::find($order->customer_id) : null;
+
+        if ($isCreditPayment && $customer && (float) ($customer->credit ?? 0) < (float) $order->total_price) {
+            return redirect()->back()->withInput()->with([
+                'message'    => 'Insufficient customer Salasil Wallet balance (' . number_format((float) ($customer->credit ?? 0), 3) . ' KWD) for order total (' . number_format((float) $order->total_price, 3) . ' KWD).',
+                'alert-type' => 'error',
+            ]);
+        }
+        $order->payment_status = $isCreditPayment ? 'paid' : ($request->payment_status ?: 'unpaid');
         $order->customs_clearance = $request->has('customs_clearance') ? (bool) $request->customs_clearance : (bool) ($trip->customs_clearance ?? true);
 
         // Step 7 — Uploaded Documents Handling
@@ -463,12 +493,13 @@ class ScheduledTripOrderController extends Controller
                 $newBalance = (float) $customer->fresh()->credit;
 
                 WalletTransaction::create([
-                    'user_id'           => $customer->id,
-                    'amount'            => $orderTotal,
-                    'type'              => 'withdrawal',
-                    'balance_after'     => $newBalance,
-                    'description'       => 'Credit payment for Scheduled Trip Order #' . $order->order_number,
-                    'scheduled_trip_id' => $trip->id,
+                    'user_id'                 => $customer->id,
+                    'amount'                  => $orderTotal,
+                    'type'                    => 'withdrawal',
+                    'balance_after'           => $newBalance,
+                    'description'             => 'Credit payment for Scheduled Trip Order #' . $order->order_number,
+                    'scheduled_trip_id'       => $trip->id,
+                    'scheduled_trip_order_id' => $order->id,
                 ]);
             }
 
@@ -1030,17 +1061,24 @@ HTML;
      */
     public function ChangeStatusAjax(Request $request)
     {
-        $order = ScheduledTripOrder::find($request->order_id);
+        $order = ScheduledTripOrder::with('scheduledTrip')->find($request->order_id);
         if (!$order) {
             return response()->json(['status' => 'error', 'message' => 'Order not found'], 404);
         }
 
+        $previousStatus = strtolower((string) $order->status);
         $order->status = $request->status;
         $order->save();
 
+        if (strtolower((string) $order->status) === 'canceled' && $previousStatus !== 'canceled') {
+            \App\Services\OrderFinancialSettlementService::refundCanceledOrderIfPaid($order, $order->scheduledTrip, true);
+        } else {
+            \App\Services\OrderFinancialSettlementService::syncOrderStatusFinancials($order, (string) $order->status, $previousStatus);
+        }
+
         return response()->json([
             'status'  => 'success',
-            'message' => 'Scheduled Trip Order #' . $order->id . ' status updated to ' . ucfirst($order->status)
+            'message' => 'Scheduled Trip Order #' . ($order->order_number ?: $order->id) . ' status updated to ' . ucfirst($order->status)
         ]);
     }
 
@@ -1130,12 +1168,18 @@ HTML;
      */
     public function DeleteOrder($id)
     {
-        $order = ScheduledTripOrder::find($id);
+        $order = ScheduledTripOrder::with('scheduledTrip')->find($id);
         if ($order) {
-            $trip = ScheduledTrip::find($order->scheduled_trip_id);
-            if ($trip && $order->booked_capacity > 0) {
-                $newCap = min($trip->total_capacity, $trip->available_capacity + $order->booked_capacity);
-                $trip->update(['available_capacity' => $newCap]);
+            $statusLower = strtolower((string) $order->status);
+            if (!in_array($statusLower, ['delivered', 'completed'], true)) {
+                \App\Services\OrderFinancialSettlementService::refundCanceledOrderIfPaid($order, $order->scheduledTrip, true);
+            } else {
+                $trip = $order->scheduledTrip ?: ScheduledTrip::find($order->scheduled_trip_id);
+                $units = max(1, (int) ($order->number_of_trucks ?: $order->booked_capacity ?: 1));
+                if ($trip && (int) ($trip->number_of_trucks ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) > 0 && (int) ($trip->total_capacity ?? 0) < 999) {
+                    $newCap = min((int) $trip->total_capacity, (int) $trip->available_capacity + $units);
+                    $trip->update(['available_capacity' => $newCap]);
+                }
             }
             $order->delete();
         }

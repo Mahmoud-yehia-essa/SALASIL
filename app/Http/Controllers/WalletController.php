@@ -19,10 +19,14 @@ class WalletController extends Controller
      */
     public function AllWallets(Request $request)
     {
-        $usersQuery = User::whereIn('role', ['user', 'customer', 'company_customer', 'driver'])->orderBy('fname', 'asc');
+        $usersQuery = User::whereIn('role', ['user', 'customer', 'individual_customer', 'company_customer', 'driver'])->orderBy('fname', 'asc');
 
         if ($request->filled('role')) {
-            $usersQuery->where('role', $request->role);
+            if (in_array($request->role, ['customer', 'individual_customer'], true)) {
+                $usersQuery->whereIn('role', ['customer', 'individual_customer', 'user']);
+            } else {
+                $usersQuery->where('role', $request->role);
+            }
         }
 
         if ($request->filled('search')) {
@@ -37,10 +41,10 @@ class WalletController extends Controller
 
         $users = $usersQuery->get();
 
-        // Calculate balances for each user
+        // Calculate balances for each user (fallback to users.credit when no transaction row exists yet)
         foreach ($users as $user) {
             $lastTxn = WalletTransaction::where('user_id', $user->id)->latest('id')->first();
-            $user->current_balance = $lastTxn ? (float) $lastTxn->balance_after : 0.00;
+            $user->current_balance = $lastTxn ? (float) $lastTxn->balance_after : (float) ($user->credit ?? 0.00);
             $user->txns_count       = WalletTransaction::where('user_id', $user->id)->count();
             $user->last_activity    = $lastTxn ? $lastTxn->created_at->format('Y-m-d H:i') : '—';
         }
@@ -156,7 +160,7 @@ class WalletController extends Controller
      */
     public function AddTransaction(Request $request)
     {
-        $users = User::whereIn('role', ['user', 'customer', 'company_customer', 'driver'])->orderBy('fname', 'asc')->get();
+        $users = User::whereIn('role', ['user', 'customer', 'individual_customer', 'company_customer', 'driver'])->orderBy('fname', 'asc')->get();
         $selectedUserId = $request->user_id ?: null;
 
         $shipments = Shipment::orderBy('id', 'desc')->limit(100)->get(['id', 'shipment_name']);
@@ -183,14 +187,14 @@ class WalletController extends Controller
         $amount = (float) $request->amount;
         $type   = $request->type;
 
-        // Fetch last balance
+        $targetUser = User::find($userId);
         $lastTxn = WalletTransaction::where('user_id', $userId)->latest('id')->first();
-        $currentBalance = $lastTxn ? (float) $lastTxn->balance_after : 0.00;
+        $currentBalance = $lastTxn ? (float) $lastTxn->balance_after : (float) ($targetUser->credit ?? 0.00);
 
         if (in_array($type, ['deposit', 'trip_earnings', 'refund'])) {
-            $newBalance = $currentBalance + $amount;
+            $newBalance = round($currentBalance + $amount, 3);
         } else {
-            $newBalance = $currentBalance - $amount;
+            $newBalance = round($currentBalance - $amount, 3);
         }
 
         $txn = WalletTransaction::create([
@@ -236,7 +240,7 @@ class WalletController extends Controller
     public function EditTransaction($id)
     {
         $transaction = WalletTransaction::with(['user', 'shipment', 'scheduledTrip'])->findOrFail($id);
-        $users       = User::whereIn('role', ['user', 'customer', 'company_customer', 'driver'])->orderBy('fname', 'asc')->get();
+        $users       = User::whereIn('role', ['user', 'customer', 'individual_customer', 'company_customer', 'driver'])->orderBy('fname', 'asc')->get();
         $shipments   = Shipment::orderBy('id', 'desc')->limit(100)->get(['id', 'shipment_name']);
         $trips       = ScheduledTrip::with(['route.originCity', 'route.destinationCity'])->orderBy('id', 'desc')->limit(100)->get();
 

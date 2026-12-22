@@ -54,11 +54,11 @@ class ProfileController extends Controller
                 'firebase_token'  => 'nullable|string',
             ];
 
-            // Conditional Rules based on User Role
+            // Conditional Rules based on User Role (use sometimes so partial personal-info updates don't fail or wipe company profile)
             if ($user->role === 'company_customer') {
-                $rules['company_name']            = 'required|string|max:255';
-                $rules['commercial_register']     = 'required|string|max:100';
-                $rules['civil_id']                = 'required|string|max:50';
+                $rules['company_name']            = 'sometimes|required|string|max:255';
+                $rules['commercial_register']     = 'sometimes|required|string|max:100';
+                $rules['civil_id']                = 'nullable|string|max:50';
                 $rules['tax_number']              = 'nullable|string|max:100';
                 $rules['representative_name']     = 'nullable|string|max:255';
                 $rules['representative_position'] = 'nullable|string|max:255';
@@ -67,6 +67,8 @@ class ProfileController extends Controller
                 $rules['truck_type_id']             = 'nullable|exists:truck_types,id';
                 $rules['license_number']           = 'nullable|string|max:255';
                 $rules['availability_status']      = 'nullable|in:available,busy,offline';
+            } else {
+                $rules['civil_id']                 = 'nullable|string|max:50';
             }
 
             $messages = [
@@ -191,18 +193,35 @@ class ProfileController extends Controller
 
             DB::beginTransaction();
 
-            // 2. Update User Main Data
-            $user->fname           = trim($request->fname);
-            $user->lname           = $request->filled('lname') ? trim($request->lname) : null;
-            $user->email           = strtolower(trim($request->email));
-            $user->phone           = $request->filled('phone') ? trim($request->phone) : null;
-            $user->secondary_phone = $request->filled('secondary_phone') ? trim($request->secondary_phone) : null;
-            $user->country_code    = $request->country_code ?? $user->country_code ?? '+966';
-            $user->country_id      = $request->filled('country_id') ? $request->country_id : null;
-            $user->city_id         = $request->filled('city_id') ? $request->city_id : null;
-            $user->dateofbirth     = $request->filled('dateofbirth') ? $request->dateofbirth : null;
-            $user->address         = $request->filled('address') ? trim($request->address) : null;
-            $user->locale          = $request->locale ?? $user->locale ?? 'ar';
+            // 2. Update User Main Data (preserving omitted fields instead of nulling them out)
+            $user->fname = trim($request->fname);
+            $user->lname = $request->filled('lname') ? trim($request->lname) : null;
+            $user->email = strtolower(trim($request->email));
+            if ($request->has('phone')) {
+                $user->phone = $request->filled('phone') ? trim($request->phone) : $user->phone;
+            }
+            if ($request->has('secondary_phone')) {
+                $user->secondary_phone = $request->filled('secondary_phone') ? trim($request->secondary_phone) : null;
+            }
+            if ($request->filled('country_code')) {
+                $user->country_code = trim($request->country_code);
+            }
+            if ($request->has('country_id')) {
+                $user->country_id = $request->filled('country_id') ? (int) $request->country_id : null;
+            }
+            if ($request->has('city_id')) {
+                $user->city_id = $request->filled('city_id') ? (int) $request->city_id : null;
+            }
+            if ($request->has('dateofbirth')) {
+                $user->dateofbirth = $request->filled('dateofbirth') ? $request->dateofbirth : null;
+            }
+            if ($request->has('address')) {
+                $user->address = $request->filled('address') ? trim($request->address) : null;
+            }
+            if ($request->filled('civil_id') && \Illuminate\Support\Facades\Schema::hasColumn('users', 'civil_id')) {
+                $user->civil_id = trim($request->civil_id);
+            }
+            $user->locale = $request->locale ?? $user->locale ?? 'ar';
 
             if ($request->filled('firebase_token')) {
                 $user->firebase_token = $request->firebase_token;
@@ -219,16 +238,30 @@ class ProfileController extends Controller
 
             $user->save();
 
-            // 3. Update Company Profile (if applicable)
+            // 3. Update Company Profile (only modifying fields actually sent)
             if ($user->role === 'company_customer') {
                 $company = CompanyProfile::firstOrNew(['user_id' => $user->id]);
-                $company->company_name            = trim($request->company_name);
-                $company->commercial_register     = trim($request->commercial_register);
-                $company->civil_id                = trim($request->civil_id);
-                $company->tax_number              = $request->filled('tax_number') ? trim($request->tax_number) : null;
-                $company->representative_name     = $request->filled('representative_name') ? trim($request->representative_name) : null;
-                $company->representative_position = $request->filled('representative_position') ? trim($request->representative_position) : null;
-                $company->representative_phone    = $request->filled('representative_phone') ? trim($request->representative_phone) : null;
+                if ($request->filled('company_name')) {
+                    $company->company_name = trim($request->company_name);
+                }
+                if ($request->filled('commercial_register')) {
+                    $company->commercial_register = trim($request->commercial_register);
+                }
+                if ($request->filled('civil_id')) {
+                    $company->civil_id = trim($request->civil_id);
+                }
+                if ($request->has('tax_number')) {
+                    $company->tax_number = $request->filled('tax_number') ? trim($request->tax_number) : null;
+                }
+                if ($request->has('representative_name')) {
+                    $company->representative_name = $request->filled('representative_name') ? trim($request->representative_name) : null;
+                }
+                if ($request->has('representative_position')) {
+                    $company->representative_position = $request->filled('representative_position') ? trim($request->representative_position) : null;
+                }
+                if ($request->has('representative_phone')) {
+                    $company->representative_phone = $request->filled('representative_phone') ? trim($request->representative_phone) : null;
+                }
 
                 if ($request->hasFile('commercial_register_doc')) {
                     $uploadedDoc = $this->saveUploadedFile($request->file('commercial_register_doc'), 'upload/company_docs', 'cr');

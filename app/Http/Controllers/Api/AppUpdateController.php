@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\AppUpdate;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class AppUpdateController extends Controller
 {
@@ -27,9 +28,9 @@ class AppUpdateController extends Controller
             ], 422);
         }
 
-        $record = AppUpdate::where('app_type', $appType)
-            ->where('platform', $platform)
-            ->first();
+        $record = Schema::hasTable('app_updates')
+            ? AppUpdate::where('app_type', $appType)->where('platform', $platform)->first()
+            : null;
 
         if (!$record) {
             return response()

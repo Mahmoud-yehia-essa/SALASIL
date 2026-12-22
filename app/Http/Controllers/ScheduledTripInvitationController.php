@@ -9,6 +9,7 @@ use App\Models\ScheduledTripOrder;
 use App\Models\User;
 use App\Models\DriverTruck;
 use App\Notifications\ScheduledTripDriverInvitationResponded;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 
 class ScheduledTripInvitationController extends Controller
@@ -633,39 +634,82 @@ class ScheduledTripInvitationController extends Controller
 
         $wasAlreadyAccepted = in_array($invitation->status, ['accepted', 'completed'], true);
 
+        if ($invitation->status === 'canceled') {
+            return redirect()->back()->with('error_message', 'This trip invitation is no longer active or was canceled.');
+        }
+
         if ($request->action === 'accept') {
-            $invitation->status = 'accepted';
-            $invitation->rejection_reason = null;
-            $invitation->driver_stage = $invitation->driver_stage ?: 'confirmed';
-            $invitation->accepted_at = $invitation->accepted_at ?: now();
-            if (empty($invitation->driver_truck_id)) {
-                $invitation->driver_truck_id = \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $invitation->driver_id);
+            $invitedDriver = User::find($invitation->driver_id);
+            if ($invitedDriver && strtolower((string) ($invitedDriver->status ?? 'pending')) !== 'active') {
+                return redirect()->back()->with('error_message', 'Your driver account must be approved and active before accepting trips.');
             }
+
+            $slotError = null;
+            DB::transaction(function () use ($invitation, $wasAlreadyAccepted, &$slotError) {
+                $lockedOrder = $invitation->scheduled_trip_order_id
+                    ? \App\Models\ScheduledTripOrder::where('id', $invitation->scheduled_trip_order_id)->lockForUpdate()->first()
+                    : null;
+
+                if ($lockedOrder) {
+                    if (in_array(strtolower((string) $lockedOrder->status), ['canceled', 'cancelled', 'delivered', 'completed'], true)) {
+                        $slotError = 'This order is already closed or canceled.';
+                        return;
+                    }
+
+                    if (!$wasAlreadyAccepted) {
+                        $requiredSlots = max(1, (int) ($lockedOrder->number_of_trucks ?: $lockedOrder->booked_capacity ?: 1));
+                        $acceptedCount = \App\Models\ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $lockedOrder->id)
+                            ->whereIn('status', ['accepted', 'completed'])
+                            ->where('id', '!=', $invitation->id)
+                            ->count();
+                        $rawExt = is_string($lockedOrder->external_drivers)
+                            ? json_decode($lockedOrder->external_drivers, true)
+                            : $lockedOrder->external_drivers;
+                        $extCount = is_array($rawExt) ? count($rawExt) : (!empty($lockedOrder->external_driver_name) ? 1 : 0);
+
+                        if (($acceptedCount + $extCount) >= $requiredSlots) {
+                            $slotError = 'All required truck slots for this order have already been filled.';
+                            return;
+                        }
+                    }
+                }
+
+                $invitation->status = 'accepted';
+                $invitation->rejection_reason = null;
+                $invitation->driver_stage = $invitation->driver_stage ?: 'confirmed';
+                $invitation->accepted_at = $invitation->accepted_at ?: now();
+                if (empty($invitation->driver_truck_id)) {
+                    $invitation->driver_truck_id = \App\Services\CustomerTripNotificationService::resolveDefaultTruckId((int) $invitation->driver_id);
+                }
+                $invitation->save();
+
+                if ($lockedOrder) {
+                    if (!$lockedOrder->driver_id) {
+                        $lockedOrder->driver_id = $invitation->driver_id;
+                    }
+                    if (in_array(strtolower((string) $lockedOrder->status), ['new', 'pending', ''])) {
+                        $lockedOrder->status = 'confirmed';
+                    }
+                    $lockedOrder->save();
+                }
+
+                if ($invitation->scheduledTrip && !$invitation->scheduledTrip->driver_id) {
+                    $invitation->scheduledTrip->driver_id = $invitation->driver_id;
+                    $invitation->scheduledTrip->save();
+                }
+            });
+
+            if ($slotError !== null) {
+                return redirect()->back()->with('error_message', $slotError);
+            }
+
             $msg = 'Thank you! You have successfully accepted this scheduled trip invitation.';
-
-            // Assign driver to scheduled trip order if unassigned
-            if ($invitation->scheduledTripOrder) {
-                if (!$invitation->scheduledTripOrder->driver_id) {
-                    $invitation->scheduledTripOrder->driver_id = $invitation->driver_id;
-                }
-                if (in_array(strtolower((string) $invitation->scheduledTripOrder->status), ['new', 'pending', ''])) {
-                    $invitation->scheduledTripOrder->status = 'confirmed';
-                }
-                $invitation->scheduledTripOrder->save();
-            }
-
-            // Assign driver to scheduled trip if unassigned
-            if ($invitation->scheduledTrip && !$invitation->scheduledTrip->driver_id) {
-                $invitation->scheduledTrip->driver_id = $invitation->driver_id;
-                $invitation->scheduledTrip->save();
-            }
         } else {
             $invitation->status = 'rejected';
             $invitation->rejection_reason = $request->rejection_reason ?: 'Driver declined scheduled trip invitation.';
+            $invitation->save();
             $msg = 'Scheduled trip invitation response recorded. Thank you for your feedback.';
         }
-
-        $invitation->save();
 
         // Notify customer when driver accepts via WhatsApp/SMS magic link
         if ($request->action === 'accept' && !$wasAlreadyAccepted) {

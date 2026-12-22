@@ -341,7 +341,7 @@ class DriverHomeController extends Controller
             }
 
             $activeTripData = [
-                'id'                  => 'TRP-' . $trip->id,
+                'id'                  => $activeInvitation ? ('inv_' . $activeInvitation->id) : ('TRP-' . $trip->id),
                 'origin'              => $originName,
                 'origin_ar'           => $originNameAr,
                 'origin_ur'           => $originNameUr,
@@ -411,22 +411,35 @@ class DriverHomeController extends Controller
         }
         $plateNum = ($primaryTruck && !empty($primaryTruck->plate_number))
             ? $primaryTruck->plate_number
-            : ($driverProfile && $driverProfile->plate_number ? $driverProfile->plate_number : '1234');
+            : ($driverProfile && $driverProfile->plate_number ? $driverProfile->plate_number : '');
         $ratingVal = $driverProfile && $driverProfile->rating ? (float)$driverProfile->rating : 5.0;
-        $registrationDateStr = $driver && $driver->created_at ? $driver->created_at->format('d M Y') : '03 Nov 2026';
+        $registrationDateStr = $driver && $driver->created_at ? $driver->created_at->format('d M Y') : '';
         $driverPhotoUrl = $this->resolveDriverPhotoUrl($driver);
+        $dialCode = $driver && !empty($driver->country_code) ? $driver->country_code : '+965';
+        $rawPhone = $driver ? trim((string) ($driver->phone ?? '')) : '';
+        $displayPhone = ($rawPhone !== '' && !preg_match('/^(?:DRV|DR|TC)-/i', $rawPhone))
+            ? (str_starts_with($rawPhone, '+') ? $rawPhone : ($dialCode . ' ' . $rawPhone))
+            : '';
+        $rawIban = $driverProfile && !empty($driverProfile->iban) ? preg_replace('/\s+/', '', (string) $driverProfile->iban) : '';
+        $ibanLast4 = strlen($rawIban) >= 4 ? substr($rawIban, -4) : '';
 
         return response()->json([
             'status'  => true,
             'message' => 'Driver home statistics retrieved successfully',
             'data'    => [
-                'driver_id'             => $driver ? ($driver->client_code ?: 'DR-' . $driver->id) : 'DR-95818',
+                'driver_id'             => $driver ? ($driver->client_code ?: 'DR-' . $driver->id) : '',
                 'driver_name'           => $name,
                 'driver_initials'       => $initials,
                 'photo'                 => $driverPhotoUrl,
                 'photo_url'             => $driverPhotoUrl,
-                'driver_email'          => $driver ? ($driver->email ?: 'mahmoudessapsffff@gmail.com') : 'mahmoudessapsffff@gmail.com',
-                'driver_phone'          => $driver ? ($driver->phone ? '+965 ' . $driver->phone : '+965 94959092') : '+965 94959092',
+                'driver_email'          => $driver ? ($driver->email ?: '') : '',
+                'driver_phone'          => $displayPhone,
+                'country_code'          => $dialCode,
+                'is_verified'           => $driver ? (bool) ($driver->is_verified ?? false) : false,
+                'civil_id'              => $driver ? ($driver->civil_id ?? ($driverProfile->civil_id ?? '')) : '',
+                'license_number'        => $driverProfile ? ($driverProfile->license_number ?? '') : '',
+                'bank_name'             => $driverProfile ? ($driverProfile->bank_name ?? '') : '',
+                'bank_account_last4'    => $ibanLast4,
                 'rating'                => $ratingVal,
                 'trips_done'            => (int) $completedTripsCount,
                 'km_driven'             => (string) ($realKmDriven > 0 ? $realKmDriven : 0),
@@ -649,134 +662,13 @@ class DriverHomeController extends Controller
         ?ScheduledTripOrder $order,
         string $phase
     ): float {
-        $pricing = $this->resolveDriverTripPricing($trip, $order, $inv);
-        $totalPayout = (float) $pricing['driver_price'];
-        $paymentType = $pricing['payment_type'];
-
-        if ($totalPayout <= 0 || $driverId <= 0) {
-            return 0.0;
-        }
-
-        if ($paymentType !== 'split_50_50' && $phase === 'upfront') {
-            return 0.0;
-        }
-
-        return (float) DB::transaction(function () use ($driverId, $inv, $trip, $order, $phase, $totalPayout, $paymentType) {
-            $lockedInv = $inv ? ScheduledTripDriverInvitation::where('id', $inv->id)->lockForUpdate()->first() : null;
-            $executingDriver = User::where('id', $driverId)->first();
-            $beneficiaryId = \App\Services\TransportCompanyService::resolvePayoutBeneficiaryUserId($driverId, $lockedInv);
-            $driver = User::where('id', $beneficiaryId)->lockForUpdate()->first();
-            if (!$driver) {
-                return 0.0;
-            }
-            $execDriverSuffix = '';
-            if ($executingDriver && $beneficiaryId !== $driverId) {
-                $execName = trim(($executingDriver->fname ?? '') . ' ' . ($executingDriver->lname ?? '')) ?: ('Driver #' . $executingDriver->id);
-                $execCode = $executingDriver->client_code ? " [{$executingDriver->client_code}]" : '';
-                $execDriverSuffix = " · Executed by {$execName}{$execCode}";
-            }
-
-            $upfrontHalf = round($totalPayout * 0.5, 2);
-            $refText = $order ? ('order #' . $order->order_number) : ('scheduled trip #' . ($trip ? $trip->id : '0'));
-
-            if ($phase === 'upfront') {
-                if ($lockedInv && $lockedInv->upfront_paid_at) {
-                    return 0.0;
-                }
-
-                $alreadyUpfront = WalletTransaction::where('user_id', $driver->id)
-                    ->where('type', 'trip_earnings')
-                    ->where(function ($q) use ($lockedInv, $order, $trip) {
-                        if ($lockedInv) {
-                            $q->where('scheduled_trip_invitation_id', $lockedInv->id)
-                              ->where('description', 'like', '%50% start%');
-                        } elseif ($order) {
-                            $q->where('scheduled_trip_order_id', $order->id)
-                              ->where('description', 'like', '%50% start%');
-                        } elseif ($trip) {
-                            $q->where('scheduled_trip_id', $trip->id)
-                              ->where('description', 'like', '%50% start%');
-                        }
-                    })
-                    ->exists();
-
-                if ($alreadyUpfront) {
-                    if ($lockedInv && !$lockedInv->upfront_paid_at) {
-                        $lockedInv->upfront_paid_at = now();
-                        $lockedInv->save();
-                    }
-                    return 0.0;
-                }
-
-                $creditAmount = $upfrontHalf;
-                $desc = 'Upfront 50% start payout upon loading for ' . $refText . ' (الدفعة الأولى 50% عند التحميل)';
-            } else {
-                if ($lockedInv && $lockedInv->final_paid_at) {
-                    return 0.0;
-                }
-
-                $paidQuery = WalletTransaction::where('user_id', $driver->id)
-                    ->where('type', 'trip_earnings');
-
-                if ($lockedInv) {
-                    $paidQuery->where('scheduled_trip_invitation_id', $lockedInv->id);
-                } elseif ($order) {
-                    $paidQuery->where(function ($q) use ($order) {
-                        $q->where('scheduled_trip_order_id', $order->id)
-                          ->orWhere('description', 'like', '%order #' . $order->id . '%')
-                          ->orWhere('description', 'like', '%' . $order->order_number . '%');
-                    });
-                } elseif ($trip) {
-                    $paidQuery->where('scheduled_trip_id', $trip->id);
-                }
-
-                $alreadyPaidTotal = (float) $paidQuery->sum('amount');
-                $creditAmount = round(max(0.0, $totalPayout - $alreadyPaidTotal), 2);
-
-                if ($creditAmount <= 0.009) {
-                    if ($lockedInv && !$lockedInv->final_paid_at) {
-                        $lockedInv->final_paid_at = now();
-                        $lockedInv->save();
-                    }
-                    return 0.0;
-                }
-
-                $desc = ($paymentType === 'split_50_50' && $alreadyPaidTotal > 0)
-                    ? 'Final 50% completion payout for ' . $refText . ' (الدفعة النهائية 50% عند التسليم)'
-                    : 'Earnings for completing delivery for ' . $refText . ' (أرباح إكمال الرحلة وتسليم الشحنة)';
-            }
-
-            $newBal = round((float) ($driver->credit ?? 0.0) + $creditAmount, 2);
-            $driver->credit = $newBal;
-            $driver->save();
-
-            if ($driver->driverProfile) {
-                $driver->driverProfile->wallet_balance = $newBal;
-                $driver->driverProfile->save();
-            }
-
-            WalletTransaction::create([
-                'user_id'                      => $driver->id,
-                'scheduled_trip_id'            => $trip ? $trip->id : null,
-                'scheduled_trip_order_id'      => $order ? $order->id : null,
-                'scheduled_trip_invitation_id' => $lockedInv ? $lockedInv->id : null,
-                'amount'                       => $creditAmount,
-                'type'                         => 'trip_earnings',
-                'balance_after'                => $newBal,
-                'description'                  => $desc . $execDriverSuffix,
-            ]);
-
-            if ($lockedInv) {
-                if ($phase === 'upfront') {
-                    $lockedInv->upfront_paid_at = now();
-                } else {
-                    $lockedInv->final_paid_at = now();
-                }
-                $lockedInv->save();
-            }
-
-            return $creditAmount;
-        });
+        return \App\Services\OrderFinancialSettlementService::creditInvitationPhase(
+            $driverId,
+            $inv,
+            $trip,
+            $order,
+            $phase
+        );
     }
 
     /**
@@ -1595,6 +1487,14 @@ class DriverHomeController extends Controller
         $trip = null;
         $inv = null;
 
+        $hasCompanyCol = Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id');
+        $matchDriverScope = function ($q) use ($driverId, $hasCompanyCol) {
+            $q->where('driver_id', $driverId);
+            if ($hasCompanyCol) {
+                $q->orWhere('transport_company_id', $driverId);
+            }
+        };
+
         if (preg_match('/^#?inv_(\d+)/i', $cleanId, $im)) {
             $inv = ScheduledTripDriverInvitation::find((int) $im[1]);
             if ($inv) {
@@ -1606,8 +1506,9 @@ class DriverHomeController extends Controller
             if ($order) {
                 $trip = $order->scheduledTrip;
                 $inv = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
-                    ->where('driver_id', $driverId)
-                    ->latest()
+                    ->where($matchDriverScope)
+                    ->orderByRaw("CASE WHEN status = 'accepted' THEN 0 WHEN status = 'pending' THEN 1 ELSE 2 END")
+                    ->latest('id')
                     ->first();
             }
         } elseif (str_starts_with(strtoupper($cleanId), 'STO-')) {
@@ -1622,7 +1523,7 @@ class DriverHomeController extends Controller
                     $trip = ScheduledTrip::find($numId);
                     if (!$trip) {
                         $inv = ScheduledTripDriverInvitation::where('id', $numId)
-                            ->where('driver_id', $driverId)
+                            ->where($matchDriverScope)
                             ->first() ?: ScheduledTripDriverInvitation::find($numId);
                         if ($inv) {
                             $trip = $inv->scheduledTrip;
@@ -1637,7 +1538,7 @@ class DriverHomeController extends Controller
                     }
                 } else {
                     $inv = ScheduledTripDriverInvitation::where('id', $numId)
-                        ->where('driver_id', $driverId)
+                        ->where($matchDriverScope)
                         ->first() ?: ScheduledTripDriverInvitation::find($numId);
                     if ($inv) {
                         $trip = $inv->scheduledTrip;
@@ -1658,7 +1559,7 @@ class DriverHomeController extends Controller
 
         if ($trip && !$inv) {
             $inv = ScheduledTripDriverInvitation::where('scheduled_trip_id', $trip->id)
-                ->where('driver_id', $driverId)
+                ->where($matchDriverScope)
                 ->when($order, fn($q) => $q->where('scheduled_trip_order_id', $order->id))
                 ->orderByRaw("CASE WHEN status = 'accepted' THEN 0 WHEN status = 'pending' THEN 1 ELSE 2 END")
                 ->latest('id')
@@ -1668,7 +1569,7 @@ class DriverHomeController extends Controller
             }
         } elseif ($order && !$inv) {
             $inv = ScheduledTripDriverInvitation::where('scheduled_trip_order_id', $order->id)
-                ->where('driver_id', $driverId)
+                ->where($matchDriverScope)
                 ->orderByRaw("CASE WHEN status = 'accepted' THEN 0 WHEN status = 'pending' THEN 1 ELSE 2 END")
                 ->latest('id')
                 ->first();
@@ -1790,21 +1691,32 @@ class DriverHomeController extends Controller
                 'delivered_at'            => now(),
             ]);
 
-            $amount = floatval($sInv->offered_price > 0 ? $sInv->offered_price : ($shipment ? $shipment->total_cost : 0));
-            $driver = User::find($driverId);
+            $amount = floatval($sInv->offered_price > 0
+                ? $sInv->offered_price
+                : ($shipment ? (($shipment->driver_cost ?? 0) > 0 ? $shipment->driver_cost : ($shipment->initial_price ?? 0)) : 0));
+            $beneficiaryId = \App\Services\TransportCompanyService::resolvePayoutBeneficiaryUserId($driverId);
+            $driver = User::find($beneficiaryId) ?: User::find($driverId);
             if ($driver && $amount > 0 && $shipment) {
                 $alreadyCredited = WalletTransaction::where('user_id', $driver->id)
                     ->where('type', 'trip_earnings')
-                    ->where('description', 'like', '%shipment #' . $shipment->id . '%')
+                    ->where(function ($q) use ($shipment) {
+                        $q->where('shipment_id', $shipment->id)
+                          ->orWhere('description', 'like', '%shipment #' . $shipment->id . '%');
+                    })
                     ->exists();
                 if (!$alreadyCredited) {
                     $lastBal = (float) ($driver->credit ?? 0.0);
-                    $newBal = $lastBal + $amount;
+                    $newBal = round($lastBal + $amount, 3);
                     $driver->credit = $newBal;
                     $driver->save();
+                    if ($driver->driverProfile) {
+                        $driver->driverProfile->wallet_balance = $newBal;
+                        $driver->driverProfile->save();
+                    }
 
                     WalletTransaction::create([
                         'user_id'           => $driver->id,
+                        'shipment_id'       => $shipment->id,
                         'scheduled_trip_id' => null,
                         'amount'            => $amount,
                         'type'              => 'trip_earnings',
@@ -1848,7 +1760,7 @@ class DriverHomeController extends Controller
                 'trip_code'            => $shipCode,
                 'order_number'         => $shipCode,
                 'from_city'            => $shipment && $shipment->pickupCity ? ($shipment->pickupCity->name_en ?: 'Origin') : 'Origin',
-                'to_city'              => $shipment && $shipment->deliveryCity ? ($shipment->deliveryCity->name_en ?: 'Destination') : 'Destination',
+                'to_city'              => $shipment && $shipment->dropoffCity ? ($shipment->dropoffCity->name_en ?: 'Destination') : 'Destination',
                 'distance'             => $shipDistInfo['distance'],
                 'distance_km'          => $shipDistInfo['km'],
                 'duration'             => $shipDistInfo['duration'],
@@ -1913,21 +1825,29 @@ class DriverHomeController extends Controller
         $refId = ($order ? $order->id : ($trip ? $trip->id : '0')) . '_d' . $driverId;
         [$savedPhotos, $savedSignature] = $this->storePodMedia($request, $refId);
 
-        // Key ProofOfDelivery per driver/invitation so multi-truck drivers don't overwrite each other
-        $podMatch = $order
-            ? [
-                'scheduled_trip_order_id' => $order->id,
-                'driver_id'               => $driverId,
-            ]
-            : [
-                'scheduled_trip_order_id' => null,
-                'scheduled_trip_id'       => $trip ? $trip->id : null,
-                'driver_id'               => $driverId,
+        // Key ProofOfDelivery per invitation when present so multi-truck Transport Company slots never overwrite each other
+        $hasPodInvCol = Schema::hasColumn('proof_of_deliveries', 'scheduled_trip_invitation_id');
+        if ($inv && $hasPodInvCol) {
+            $podMatch = [
+                'scheduled_trip_invitation_id' => $inv->id,
             ];
+        } else {
+            $podMatch = $order
+                ? [
+                    'scheduled_trip_order_id' => $order->id,
+                    'driver_id'               => $driverId,
+                ]
+                : [
+                    'scheduled_trip_order_id' => null,
+                    'scheduled_trip_id'       => $trip ? $trip->id : null,
+                    'driver_id'               => $driverId,
+                ];
+        }
 
         $pod = ProofOfDelivery::updateOrCreate(
             $podMatch,
             [
+                'scheduled_trip_order_id'      => $order ? $order->id : null,
                 'scheduled_trip_invitation_id' => $inv ? $inv->id : null,
                 'scheduled_trip_id'            => $trip ? $trip->id : ($order ? $order->scheduled_trip_id : null),
                 'driver_id'                    => $driverId,
@@ -1941,35 +1861,32 @@ class DriverHomeController extends Controller
             ]
         );
 
-        // Update THIS driver's matching invitation(s) to completed
+        // Update ONLY this specific truck invitation when resolved (preventing multi-truck Transport Company slots from wiping sibling slots)
         if ($inv) {
             $inv->status = 'completed';
             $inv->driver_stage = 'delivered';
             $inv->completed_at = now();
             $inv->save();
+        } else {
+            $invQuery = ScheduledTripDriverInvitation::where('driver_id', $driverId)
+                ->where('status', '!=', 'completed');
+            $invQuery->where(function ($q) use ($order, $trip) {
+                if ($order) {
+                    $q->orWhere('scheduled_trip_order_id', $order->id);
+                }
+                if ($trip && !$order) {
+                    $q->orWhere(function ($sq) use ($trip) {
+                        $sq->where('scheduled_trip_id', $trip->id)
+                           ->whereNull('scheduled_trip_order_id');
+                    });
+                }
+            });
+            $invQuery->update([
+                'status'       => 'completed',
+                'driver_stage' => 'delivered',
+                'completed_at' => now(),
+            ]);
         }
-
-        $invQuery = ScheduledTripDriverInvitation::where('driver_id', $driverId)
-            ->where('status', '!=', 'completed');
-        $invQuery->where(function ($q) use ($order, $trip, $inv) {
-            if ($inv) {
-                $q->orWhere('id', $inv->id);
-            }
-            if ($order) {
-                $q->orWhere('scheduled_trip_order_id', $order->id);
-            }
-            if ($trip && !$order) {
-                $q->orWhere(function ($sq) use ($trip) {
-                    $sq->where('scheduled_trip_id', $trip->id)
-                       ->whereNull('scheduled_trip_order_id');
-                });
-            }
-        });
-        $invQuery->update([
-            'status'       => 'completed',
-            'driver_stage' => 'delivered',
-            'completed_at' => now(),
-        ]);
 
         // Update aggregate order & trip status only once all required trucks finish
         if ($order) {
@@ -2988,15 +2905,24 @@ class DriverHomeController extends Controller
 
         // 2. Real Pending Earnings from active (not yet delivered, not cancelled) accepted trips
         $pendingEarnings = 0.0;
+        $hasInvCompCol = Schema::hasColumn('scheduled_trip_driver_invitations', 'transport_company_id');
         $activeInvs = ScheduledTripDriverInvitation::with(['scheduledTrip', 'scheduledTripOrder'])
-            ->where('driver_id', $driverId)
+            ->where(function ($q) use ($driverId, $hasInvCompCol) {
+                $q->where('driver_id', $driverId);
+                if ($hasInvCompCol) {
+                    $q->orWhere('transport_company_id', $driverId);
+                }
+            })
             ->where('status', 'accepted')
             ->where(function ($q) {
                 $q->whereNull('driver_stage')
                   ->orWhere('driver_stage', '!=', 'delivered');
             })
-            ->whereHas('scheduledTrip', function ($sq) {
-                $sq->whereNotIn('status', ['completed', 'cancelled', 'canceled']);
+            ->where(function ($q) {
+                $q->whereNull('scheduled_trip_id')
+                  ->orWhereHas('scheduledTrip', function ($sq) {
+                      $sq->whereNotIn('status', ['completed', 'cancelled', 'canceled']);
+                  });
             })
             ->where(function ($q) {
                 $q->whereNull('scheduled_trip_order_id')
@@ -3017,7 +2943,9 @@ class DriverHomeController extends Controller
             foreach ($earningEntries as $entry) {
                 $eTx = $entry['tx'];
                 $matched = false;
-                if ($invOrderNo && stripos((string) $eTx->description, $invOrderNo) !== false) {
+                if (!empty($eTx->scheduled_trip_invitation_id)) {
+                    $matched = ((int) $eTx->scheduled_trip_invitation_id === (int) $aInv->id);
+                } elseif ($invOrderNo && stripos((string) $eTx->description, $invOrderNo) !== false) {
                     $matched = true;
                 } elseif (!$invOrderNo && $aInv->scheduled_trip_id && (int) $eTx->scheduled_trip_id === (int) $aInv->scheduled_trip_id) {
                     $matched = true;
@@ -5192,11 +5120,20 @@ class DriverHomeController extends Controller
         $action = $request->input('action', 'accept'); // 'accept' or 'reject'
         $rawReason = trim((string) ($request->input('rejection_reason') ?? $request->input('reason') ?? ''));
         $rejectionReason = $rawReason !== '' ? mb_substr($rawReason, 0, 1000) : null;
-        $user = $request->user();
+        $user = $request->user('sanctum') ?? $request->user();
         if (!$user && $request->filled('client_code')) {
             $user = User::where('client_code', $request->client_code)->first();
         }
         $driverId = $user ? $user->id : ($request->input('driver_id') ?: 18);
+        $actorDriver = $user ?: User::find($driverId);
+
+        if ($action === 'accept' && $actorDriver && strtolower((string) ($actorDriver->status ?? 'pending')) !== 'active') {
+            return response()->json([
+                'status'  => false,
+                'code'    => 'ACCOUNT_NOT_ACTIVE',
+                'message' => 'Your driver account must be approved and active before accepting trips.',
+            ], 403);
+        }
 
         // Handle direct shipment invitations (shipment_inv_{id})
         if (preg_match('/^#?shipment_inv_(\d+)/i', $id, $sm)) {
@@ -6837,7 +6774,6 @@ class DriverHomeController extends Controller
         $order = $resolved['order'];
         $trip = $resolved['trip'];
         $inv = $resolved['invitation'];
-        $inv = $resolved['invitation'];
 
         if (!$order && $trip) {
             $order = $trip->orders()->latest()->first();
@@ -6872,6 +6808,16 @@ class DriverHomeController extends Controller
         // Independent per-truck execution: each accepted driver updates their own driver_stage freely.
 
         if (!$inv && ($order || $trip)) {
+            $isPreAssignedDriver = ($order && (int) ($order->driver_id ?? 0) === $driverId)
+                || ($trip && (int) ($trip->driver_id ?? 0) === $driverId);
+
+            if (!$isPreAssignedDriver) {
+                return response()->json([
+                    'status'  => false,
+                    'message' => 'Unauthorized: no accepted trip assignment found for this driver.',
+                ], 403);
+            }
+
             $inv = ScheduledTripDriverInvitation::firstOrCreate(
                 [
                     'scheduled_trip_id'       => $trip ? $trip->id : ($order ? $order->scheduled_trip_id : null),
@@ -6888,6 +6834,8 @@ class DriverHomeController extends Controller
             );
         }
 
+        $effectiveInvDriverId = $inv ? (int) ($inv->driver_id ?: $driverId) : $driverId;
+
         if ($inv && $newStatus) {
             $inv->driver_stage = $newStatus;
             if ($newStatus === 'in_transit' && !$inv->started_at) {
@@ -6902,11 +6850,11 @@ class DriverHomeController extends Controller
 
         // Credit 50% upfront upon loading ('loaded') — or fallback on 'in_transit' if skipped — on split_50_50 payout trips
         if ($newStatus === 'loaded' || $newStatus === 'in_transit') {
-            $this->creditDriverInvitationPayout($driverId, $inv, $trip, $order, 'upfront');
+            $this->creditDriverInvitationPayout($effectiveInvDriverId, $inv, $trip, $order, 'upfront');
         }
         // Credit remaining 50% (or full 100%) upon delivery completion
         if ($newStatus === 'delivered') {
-            $this->creditDriverInvitationPayout($driverId, $inv, $trip, $order, 'final');
+            $this->creditDriverInvitationPayout($effectiveInvDriverId, $inv, $trip, $order, 'final');
         }
 
         if ($order && $newStatus) {
@@ -7236,22 +7184,9 @@ class DriverHomeController extends Controller
      */
     public function updateProfile(Request $request)
     {
-        $user = $request->user();
-        $driverId = null;
-        if ($user && $user->role === 'driver') {
-            $driverId = $user->id;
-        } elseif ($request->filled('driver_id')) {
-            $driverId = $request->driver_id;
-        } elseif ($request->filled('user_id')) {
-            $driverId = $request->user_id;
-        } elseif ($request->filled('client_code')) {
-            $found = User::where('client_code', $request->client_code)->first();
-            if ($found) {
-                $driverId = $found->id;
-            }
-        }
+        $driverId = $this->resolveRequestDriverId($request, false);
         if (!$driverId) {
-            $driverId = 18;
+            return response()->json(['status' => false, 'message' => 'Unauthenticated driver'], 401);
         }
 
         $driver = User::with('driverProfile')->find($driverId);
@@ -7261,9 +7196,9 @@ class DriverHomeController extends Controller
 
         if ($request->filled('full_name') || $request->filled('name')) {
             $fullName = trim($request->input('full_name') ?: $request->input('name'));
-            $parts = explode(' ', $fullName);
-            $driver->fname = $parts[0] ?: $driver->fname;
-            $driver->lname = count($parts) > 1 ? implode(' ', array_slice($parts, 1)) : $driver->lname;
+            $parts = preg_split('/\s+/', $fullName);
+            $driver->fname = !empty($parts[0]) ? $parts[0] : $driver->fname;
+            $driver->lname = count($parts) > 1 ? implode(' ', array_slice($parts, 1)) : null;
         }
 
         if ($request->filled('email')) {
@@ -7274,18 +7209,26 @@ class DriverHomeController extends Controller
             }
         }
 
+        if ($request->filled('country_code')) {
+            $driver->country_code = trim($request->input('country_code'));
+        }
+
         if ($request->filled('phone')) {
-            $cleanPhone = preg_replace('/[^0-9]/', '', (string)$request->input('phone'));
-            if (str_starts_with($cleanPhone, '965') && strlen($cleanPhone) > 8) {
-                $cleanPhone = substr($cleanPhone, 3);
-            }
-            if (!empty($cleanPhone)) {
-                $driver->phone = $cleanPhone;
+            $rawInputPhone = trim((string) $request->input('phone'));
+            if (!preg_match('/^(?:DRV|DR|TC)-/i', $rawInputPhone)) {
+                $cleanPhone = preg_replace('/[^0-9]/', '', $rawInputPhone);
+                $dialDigits = preg_replace('/[^0-9]/', '', (string) ($driver->country_code ?: '965'));
+                if ($dialDigits !== '' && str_starts_with($cleanPhone, $dialDigits) && strlen($cleanPhone) > (strlen($dialDigits) + 6)) {
+                    $cleanPhone = substr($cleanPhone, strlen($dialDigits));
+                }
+                if (!empty($cleanPhone)) {
+                    $driver->phone = $cleanPhone;
+                }
             }
         }
 
-        if ($request->filled('country_code')) {
-            $driver->country_code = $request->input('country_code');
+        if ($request->filled('civil_id') && Schema::hasColumn('users', 'civil_id')) {
+            $driver->civil_id = trim((string) $request->input('civil_id'));
         }
 
         if ($request->hasFile('photo')) {
