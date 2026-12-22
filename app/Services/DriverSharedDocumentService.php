@@ -618,35 +618,38 @@ class DriverSharedDocumentService
                 . ($routeLabels['ur'] ? " ({$routeLabels['ur']})" : '')
                 . "۔ دیکھنے کے لیے ٹیپ کریں۔";
 
+            $notifData = [
+                'type'         => 'document',
+                'sender_role'  => 'customer',
+                'title'        => $titleEn,
+                'body'         => $bodyEn,
+                'title_en'     => $titleEn,
+                'body_en'      => $bodyEn,
+                'title_ar'     => $titleAr,
+                'body_ar'      => $bodyAr,
+                'title_ur'     => $titleUr,
+                'body_ur'      => $bodyUr,
+                'reference_id' => $orderCode,
+                'action_route' => '/driver_received_documents_screen',
+                'metadata'     => [
+                    'order_id'        => $order->id,
+                    'order_number'    => $orderCode,
+                    'sender_role'     => 'customer',
+                    'documents_count' => $count,
+                ],
+            ];
+            $notifId = (string) Str::uuid();
             DB::table('notifications')->insert([
-                'id'              => (string) Str::uuid(),
+                'id'              => $notifId,
                 'type'            => 'App\\Notifications\\DriverDocumentNotification',
                 'notifiable_type' => 'App\\Models\\User',
                 'notifiable_id'   => $driverId,
-                'data'            => json_encode([
-                    'type'         => 'document',
-                    'sender_role'  => 'customer',
-                    'title'        => $titleEn,
-                    'body'         => $bodyEn,
-                    'title_en'     => $titleEn,
-                    'body_en'      => $bodyEn,
-                    'title_ar'     => $titleAr,
-                    'body_ar'      => $bodyAr,
-                    'title_ur'     => $titleUr,
-                    'body_ur'      => $bodyUr,
-                    'reference_id' => $orderCode,
-                    'action_route' => '/driver_received_documents_screen',
-                    'metadata'     => [
-                        'order_id'        => $order->id,
-                        'order_number'    => $orderCode,
-                        'sender_role'     => 'customer',
-                        'documents_count' => $count,
-                    ],
-                ], JSON_UNESCAPED_UNICODE),
+                'data'            => json_encode($notifData, JSON_UNESCAPED_UNICODE),
                 'read_at'         => null,
                 'created_at'      => now(),
                 'updated_at'      => now(),
             ]);
+            FcmPushService::sendToUserId($driverId, array_merge($notifData, ['notification_id' => $notifId]));
         } catch (\Throwable $e) {
             // Do not interrupt trip acceptance if notification insertion fails
         }
@@ -708,38 +711,41 @@ class DriverSharedDocumentService
                     . ' بھیجی ہے۔ دیکھنے کے لیے ٹیپ کریں۔';
             }
 
+            $notifData = [
+                'type'         => 'document',
+                'sender_role'  => $isAdmin ? 'admin' : 'customer',
+                'title'        => $titleEn,
+                'body'         => $bodyEn,
+                'title_en'     => $titleEn,
+                'body_en'      => $bodyEn,
+                'title_ar'     => $titleAr,
+                'body_ar'      => $bodyAr,
+                'title_ur'     => $titleUr,
+                'body_ur'      => $bodyUr,
+                'reference_id' => $orderCode ?: ($docEntry['doc_id'] ?? null),
+                'action_route' => '/driver_received_documents_screen',
+                'metadata'     => [
+                    'doc_id'       => $docEntry['doc_id'] ?? null,
+                    'order_id'     => $order ? $order->id : null,
+                    'order_number' => $orderCode,
+                    'trip_id'      => $order ? $order->scheduled_trip_id : null,
+                    'sender_role'  => $isAdmin ? 'admin' : 'customer',
+                    'file_url'     => $docEntry['file_url'] ?? null,
+                    'file_type'    => $docEntry['file_type'] ?? null,
+                ],
+            ];
+            $notifId = (string) Str::uuid();
             DB::table('notifications')->insert([
-                'id'              => (string) Str::uuid(),
+                'id'              => $notifId,
                 'type'            => 'App\\Notifications\\DriverDocumentNotification',
                 'notifiable_type' => 'App\\Models\\User',
                 'notifiable_id'   => $driverId,
-                'data'            => json_encode([
-                    'type'         => 'document',
-                    'sender_role'  => $isAdmin ? 'admin' : 'customer',
-                    'title'        => $titleEn,
-                    'body'         => $bodyEn,
-                    'title_en'     => $titleEn,
-                    'body_en'      => $bodyEn,
-                    'title_ar'     => $titleAr,
-                    'body_ar'      => $bodyAr,
-                    'title_ur'     => $titleUr,
-                    'body_ur'      => $bodyUr,
-                    'reference_id' => $orderCode ?: ($docEntry['doc_id'] ?? null),
-                    'action_route' => '/driver_received_documents_screen',
-                    'metadata'     => [
-                        'doc_id'       => $docEntry['doc_id'] ?? null,
-                        'order_id'     => $order ? $order->id : null,
-                        'order_number' => $orderCode,
-                        'trip_id'      => $order ? $order->scheduled_trip_id : null,
-                        'sender_role'  => $isAdmin ? 'admin' : 'customer',
-                        'file_url'     => $docEntry['file_url'] ?? null,
-                        'file_type'    => $docEntry['file_type'] ?? null,
-                    ],
-                ], JSON_UNESCAPED_UNICODE),
+                'data'            => json_encode($notifData, JSON_UNESCAPED_UNICODE),
                 'read_at'         => null,
                 'created_at'      => now(),
                 'updated_at'      => now(),
             ]);
+            FcmPushService::sendToUserId($driverId, array_merge($notifData, ['notification_id' => $notifId]));
         } catch (\Throwable $e) {
             // Fail gracefully without breaking API upload response
         }
@@ -990,42 +996,45 @@ class DriverSharedDocumentService
                     . ' بھیجی ہے، اور کمپنی اکاؤنٹ میں منسلک کر دی گئی ہے۔';
             }
 
+            $notifData = [
+                'type'         => 'document',
+                'sender_role'  => $isAdmin ? 'admin' : 'customer',
+                'title'        => $titleEn,
+                'body'         => $bodyEn,
+                'title_en'     => $titleEn,
+                'body_en'      => $bodyEn,
+                'title_ar'     => $titleAr,
+                'body_ar'      => $bodyAr,
+                'title_ur'     => $titleUr,
+                'body_ur'      => $bodyUr,
+                'reference_id' => $orderCode ?: ($docEntry['doc_id'] ?? null),
+                'action_route' => '/driver_received_documents_screen',
+                'metadata'     => [
+                    'doc_id'               => $docEntry['doc_id'] ?? null,
+                    'order_id'             => $order ? $order->id : null,
+                    'order_number'         => $orderCode,
+                    'trip_id'              => $order ? $order->scheduled_trip_id : null,
+                    'sender_role'          => $isAdmin ? 'admin' : 'customer',
+                    'file_url'             => $docEntry['file_url'] ?? null,
+                    'file_type'            => $docEntry['file_type'] ?? null,
+                    'is_company_copy'      => true,
+                    'assigned_driver_id'   => $driversList[0]['id'] ?? null,
+                    'assigned_driver_name' => $driverNamesAr,
+                    'assigned_driver_code' => $driversList[0]['code'] ?? null,
+                ],
+            ];
+            $notifId = (string) Str::uuid();
             DB::table('notifications')->insert([
-                'id'              => (string) Str::uuid(),
+                'id'              => $notifId,
                 'type'            => 'App\\Notifications\\DriverDocumentNotification',
                 'notifiable_type' => 'App\\Models\\User',
                 'notifiable_id'   => $companyId,
-                'data'            => json_encode([
-                    'type'         => 'document',
-                    'sender_role'  => $isAdmin ? 'admin' : 'customer',
-                    'title'        => $titleEn,
-                    'body'         => $bodyEn,
-                    'title_en'     => $titleEn,
-                    'body_en'      => $bodyEn,
-                    'title_ar'     => $titleAr,
-                    'body_ar'      => $bodyAr,
-                    'title_ur'     => $titleUr,
-                    'body_ur'      => $bodyUr,
-                    'reference_id' => $orderCode ?: ($docEntry['doc_id'] ?? null),
-                    'action_route' => '/driver_received_documents_screen',
-                    'metadata'     => [
-                        'doc_id'               => $docEntry['doc_id'] ?? null,
-                        'order_id'             => $order ? $order->id : null,
-                        'order_number'         => $orderCode,
-                        'trip_id'              => $order ? $order->scheduled_trip_id : null,
-                        'sender_role'          => $isAdmin ? 'admin' : 'customer',
-                        'file_url'             => $docEntry['file_url'] ?? null,
-                        'file_type'            => $docEntry['file_type'] ?? null,
-                        'is_company_copy'      => true,
-                        'assigned_driver_id'   => $driversList[0]['id'] ?? null,
-                        'assigned_driver_name' => $driverNamesAr,
-                        'assigned_driver_code' => $driversList[0]['code'] ?? null,
-                    ],
-                ], JSON_UNESCAPED_UNICODE),
+                'data'            => json_encode($notifData, JSON_UNESCAPED_UNICODE),
                 'read_at'         => null,
                 'created_at'      => now(),
                 'updated_at'      => now(),
             ]);
+            FcmPushService::sendToUserId($companyId, array_merge($notifData, ['notification_id' => $notifId]));
         } catch (\Throwable $e) {
             // Fail gracefully
         }
@@ -1080,39 +1089,42 @@ class DriverSharedDocumentService
                 . '، وتم إرفاقها في مستندات شركتك للمتابعة.';
             $bodyUr = "کسٹمر نے ٹرپ #{$orderCode} پر ڈرائیور {$drvFull} کے لیے {$count} دستاویزات منسلک کی ہیں، جو کمپنی اکاؤنٹ میں دستیاب ہیں۔";
 
+            $notifData = [
+                'type'         => 'document',
+                'sender_role'  => 'customer',
+                'title'        => $titleEn,
+                'body'         => $bodyEn,
+                'title_en'     => $titleEn,
+                'body_en'      => $bodyEn,
+                'title_ar'     => $titleAr,
+                'body_ar'      => $bodyAr,
+                'title_ur'     => $titleUr,
+                'body_ur'      => $bodyUr,
+                'reference_id' => $orderCode,
+                'action_route' => '/driver_received_documents_screen',
+                'metadata'     => [
+                    'order_id'             => $order->id,
+                    'order_number'         => $orderCode,
+                    'sender_role'          => 'customer',
+                    'documents_count'      => $count,
+                    'is_company_copy'      => true,
+                    'assigned_driver_id'   => $drv['id'],
+                    'assigned_driver_name' => $drvName,
+                    'assigned_driver_code' => $drv['code'],
+                ],
+            ];
+            $notifId = (string) Str::uuid();
             DB::table('notifications')->insert([
-                'id'              => (string) Str::uuid(),
+                'id'              => $notifId,
                 'type'            => 'App\\Notifications\\DriverDocumentNotification',
                 'notifiable_type' => 'App\\Models\\User',
                 'notifiable_id'   => $companyId,
-                'data'            => json_encode([
-                    'type'         => 'document',
-                    'sender_role'  => 'customer',
-                    'title'        => $titleEn,
-                    'body'         => $bodyEn,
-                    'title_en'     => $titleEn,
-                    'body_en'      => $bodyEn,
-                    'title_ar'     => $titleAr,
-                    'body_ar'      => $bodyAr,
-                    'title_ur'     => $titleUr,
-                    'body_ur'      => $bodyUr,
-                    'reference_id' => $orderCode,
-                    'action_route' => '/driver_received_documents_screen',
-                    'metadata'     => [
-                        'order_id'             => $order->id,
-                        'order_number'         => $orderCode,
-                        'sender_role'          => 'customer',
-                        'documents_count'      => $count,
-                        'is_company_copy'      => true,
-                        'assigned_driver_id'   => $drv['id'],
-                        'assigned_driver_name' => $drvName,
-                        'assigned_driver_code' => $drv['code'],
-                    ],
-                ], JSON_UNESCAPED_UNICODE),
+                'data'            => json_encode($notifData, JSON_UNESCAPED_UNICODE),
                 'read_at'         => null,
                 'created_at'      => now(),
                 'updated_at'      => now(),
             ]);
+            FcmPushService::sendToUserId($companyId, array_merge($notifData, ['notification_id' => $notifId]));
         } catch (\Throwable $e) {
             // Fail gracefully
         }

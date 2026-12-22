@@ -47,4 +47,8 @@ return [
         'logo_url'     => env('BREVO_LOGO_URL', 'https://salasil.info/logo.png'),
     ],
 
+    'fcm' => [
+        'credentials_path' => env('FIREBASE_CREDENTIALS', storage_path('app/firebase/firebase-credentials.json')),
+    ],
+
 ];

@@ -163,6 +163,42 @@ class ScheduledTripInvitationController extends Controller
             'status'                  => 'pending',
         ]);
 
+        // Notify invited driver in-app bell + external FCM Push with Badge count
+        try {
+            $targetDriver = User::find($request->driver_id);
+            if ($targetDriver) {
+                $order->loadMissing(['pickupCity', 'dropoffCity', 'scheduledTrip.route.originCity', 'scheduledTrip.route.destinationCity']);
+                $origEn = $order->pickupCity->name_en ?? ($order->scheduledTrip->route->originCity->name_en ?? 'Origin');
+                $destEn = $order->dropoffCity->name_en ?? ($order->scheduledTrip->route->destinationCity->name_en ?? 'Destination');
+                $origAr = $order->pickupCity->name_ar ?? ($order->scheduledTrip->route->originCity->name_ar ?? $origEn);
+                $destAr = $order->dropoffCity->name_ar ?? ($order->scheduledTrip->route->destinationCity->name_ar ?? $destEn);
+                $ordCode = $order->order_number ?: ('STO-' . $order->id);
+                $priceStr = number_format((float) $request->offered_price, 0);
+
+                $targetDriver->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => 'order',
+                    'title'        => "New Trip Invitation · #{$ordCode}",
+                    'body'         => "You are invited to trip #{$ordCode} ({$origEn} → {$destEn}) · Offered payout: {$priceStr} KWD. Tap to review and respond.",
+                    'title_en'     => "New Trip Invitation · #{$ordCode}",
+                    'body_en'      => "You are invited to trip #{$ordCode} ({$origEn} → {$destEn}) · Offered payout: {$priceStr} KWD. Tap to review and respond.",
+                    'title_ar'     => "دعوة رحلة جديدة · #{$ordCode}",
+                    'body_ar'      => "تمت دعوتك لتنفيذ الرحلة #{$ordCode} ({$origAr} ← {$destAr}) بأجر {$priceStr} د.ك. اضغط لعرض التفاصيل والرد.",
+                    'title_ur'     => "نیا ٹرپ دعوت نامہ · #{$ordCode}",
+                    'body_ur'      => "آپ کو ٹرپ #{$ordCode} ({$origEn} → {$destEn}) کے لیے مدعو کیا گیا ہے · پیشکش: {$priceStr} KWD۔ تفصیلات دیکھنے کے لیے ٹیپ کریں۔",
+                    'reference_id' => $ordCode,
+                    'action_route' => '/trip_request_details_screen',
+                    'metadata'     => [
+                        'invitation_id' => $invitation->id,
+                        'request_id'    => (string) $invitation->id,
+                        'order_id'      => $order->id,
+                        'order_number'  => $ordCode,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $e) {
+            // Do not fail invitation creation on push error
+        }
+
         $orderLabel = $order->order_number ?: ('#' . $order->id);
         $notification = [
             'message'    => 'Invitation #' . $invitation->id . ' Sent Successfully to Driver for Order ' . $orderLabel . '!',

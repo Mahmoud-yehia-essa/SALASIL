@@ -2296,41 +2296,44 @@ class ScheduledTripOrderController extends Controller
                 ->where('data->metadata->invitation_id', $invitation->id)
                 ->delete();
 
+            $directInviteData = [
+                'type'                      => 'order',
+                'is_direct_customer_invite' => true,
+                'title'                     => $titleEn,
+                'body'                      => $bodyEn,
+                'title_en'                  => $titleEn,
+                'body_en'                   => $bodyEn,
+                'title_ar'                  => $titleAr,
+                'body_ar'                   => $bodyAr,
+                'title_ur'                  => $titleUr,
+                'body_ur'                   => $bodyUr,
+                'reference_id'              => $ordCode,
+                'action_route'              => '/trip_request_details_screen',
+                'metadata'                  => [
+                    'invitation_id'             => $invitation->id,
+                    'request_id'                => 'inv_' . $invitation->id,
+                    'order_id'                  => $order->id,
+                    'order_number'              => $ordCode,
+                    'trip_id'                   => $order->scheduled_trip_id,
+                    'from_city'                 => $origEn,
+                    'to_city'                   => $destEn,
+                    'price_kwd'                 => $offeredPrice,
+                    'customer_name'             => $customerName,
+                    'is_direct_customer_invite' => true,
+                ],
+            ];
+            $directInviteNotifId = (string) Str::uuid();
             DB::table('notifications')->insert([
-                'id'              => (string) Str::uuid(),
+                'id'              => $directInviteNotifId,
                 'type'            => 'App\\Notifications\\DirectCustomerTripInvitationNotification',
                 'notifiable_type' => User::class,
                 'notifiable_id'   => $targetDriver->id,
-                'data'            => json_encode([
-                    'type'                      => 'order',
-                    'is_direct_customer_invite' => true,
-                    'title'                     => $titleEn,
-                    'body'                      => $bodyEn,
-                    'title_en'                  => $titleEn,
-                    'body_en'                   => $bodyEn,
-                    'title_ar'                  => $titleAr,
-                    'body_ar'                   => $bodyAr,
-                    'title_ur'                  => $titleUr,
-                    'body_ur'                   => $bodyUr,
-                    'reference_id'              => $ordCode,
-                    'action_route'              => '/trip_request_details_screen',
-                    'metadata'                  => [
-                        'invitation_id'             => $invitation->id,
-                        'request_id'                => 'inv_' . $invitation->id,
-                        'order_id'                  => $order->id,
-                        'order_number'              => $ordCode,
-                        'trip_id'                   => $order->scheduled_trip_id,
-                        'from_city'                 => $origEn,
-                        'to_city'                   => $destEn,
-                        'price_kwd'                 => $offeredPrice,
-                        'customer_name'             => $customerName,
-                        'is_direct_customer_invite' => true,
-                    ],
-                ], JSON_UNESCAPED_UNICODE),
+                'data'            => json_encode($directInviteData, JSON_UNESCAPED_UNICODE),
                 'read_at'         => null,
                 'created_at'      => now(),
                 'updated_at'      => now(),
             ]);
+            \App\Services\FcmPushService::sendToUser($targetDriver, array_merge($directInviteData, ['notification_id' => $directInviteNotifId]));
         } catch (\Throwable $ignoreDriverNotif) {}
 
         $order->load([
@@ -2727,32 +2730,35 @@ class ScheduledTripOrderController extends Controller
                 ->whereNull('read_at')
                 ->update(['read_at' => now()]);
 
+            $cancelNotifData = [
+                'type'         => 'system',
+                'title'        => "Trip Invitation Canceled · #{$ordCode}",
+                'body'         => "The customer canceled the pending trip invitation for order #{$ordCode}.",
+                'title_en'     => "Trip Invitation Canceled · #{$ordCode}",
+                'body_en'      => "The customer canceled the pending trip invitation for order #{$ordCode}.",
+                'title_ar'     => "تم إلغاء دعوة الرحلة · #{$ordCode}",
+                'body_ar'      => "قام العميل بإلغاء دعوة الرحلة المعلّقة للطلب #{$ordCode}.",
+                'title_ur'     => "ٹرپ کی دعوت منسوخ · #{$ordCode}",
+                'body_ur'      => "کسٹمر نے آرڈر #{$ordCode} کی زیرِ التواء ٹرپ دعوت منسوخ کر دی ہے۔",
+                'reference_id' => $ordCode,
+                'action_route' => '/driver_trip_requests_screen',
+                'metadata'     => [
+                    'order_id'     => $order->id,
+                    'order_number' => $ordCode,
+                ],
+            ];
+            $cancelNotifId = (string) Str::uuid();
             DB::table('notifications')->insert([
-                'id'              => (string) Str::uuid(),
+                'id'              => $cancelNotifId,
                 'type'            => 'App\\Notifications\\DirectCustomerInvitationCanceledNotification',
                 'notifiable_type' => User::class,
                 'notifiable_id'   => $driverId,
-                'data'            => json_encode([
-                    'type'         => 'system',
-                    'title'        => "Trip Invitation Canceled · #{$ordCode}",
-                    'body'         => "The customer canceled the pending trip invitation for order #{$ordCode}.",
-                    'title_en'     => "Trip Invitation Canceled · #{$ordCode}",
-                    'body_en'      => "The customer canceled the pending trip invitation for order #{$ordCode}.",
-                    'title_ar'     => "تم إلغاء دعوة الرحلة · #{$ordCode}",
-                    'body_ar'      => "قام العميل بإلغاء دعوة الرحلة المعلّقة للطلب #{$ordCode}.",
-                    'title_ur'     => "ٹرپ کی دعوت منسوخ · #{$ordCode}",
-                    'body_ur'      => "کسٹمر نے آرڈر #{$ordCode} کی زیرِ التواء ٹرپ دعوت منسوخ کر دی ہے۔",
-                    'reference_id' => $ordCode,
-                    'action_route' => '/driver_trip_requests_screen',
-                    'metadata'     => [
-                        'order_id'     => $order->id,
-                        'order_number' => $ordCode,
-                    ],
-                ], JSON_UNESCAPED_UNICODE),
+                'data'            => json_encode($cancelNotifData, JSON_UNESCAPED_UNICODE),
                 'read_at'         => null,
                 'created_at'      => now(),
                 'updated_at'      => now(),
             ]);
+            \App\Services\FcmPushService::sendToUserId($driverId, array_merge($cancelNotifData, ['notification_id' => $cancelNotifId]));
         } catch (\Throwable $e) {}
     }
 }

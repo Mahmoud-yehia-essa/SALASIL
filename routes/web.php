@@ -35,6 +35,7 @@ use App\Http\Controllers\AppUpdateController;
 use App\Http\Controllers\AppMaintenanceController;
 use App\Http\Controllers\AppDistributionController;
 use App\Http\Controllers\AdminDriverDocumentController;
+use App\Http\Controllers\AdminPushNotificationController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -390,6 +391,12 @@ Route::middleware('auth')->group(function () {
     Route::post('/admin/app-distribution/upload-chunk', [AppDistributionController::class, 'UploadChunk'])->name('upload.app.distribution.chunk');
     Route::post('/admin/app-distribution/toggle-status', [AppDistributionController::class, 'ToggleStatusAjax'])->name('toggle.app.distribution.status');
     Route::get('/admin/app-distribution/delete/{id}', [AppDistributionController::class, 'DeleteApp'])->name('delete.app.distribution');
+
+    // Push Notifications Center (Firebase FCM v1 Broadcast & Targeted Alerts)
+    Route::get('/admin/push-notifications', [AdminPushNotificationController::class, 'index'])->name('admin.push.notifications');
+    Route::post('/admin/push-notifications/send', [AdminPushNotificationController::class, 'send'])->name('admin.push.notifications.send');
+    Route::get('/admin/push-notifications/test-connection', [AdminPushNotificationController::class, 'testConnection'])->name('admin.push.notifications.test');
+    Route::get('/admin/push-notifications/delete/{id}', [AdminPushNotificationController::class, 'destroy'])->name('admin.push.notifications.delete');
 
     // Company Required Documents Management Routes
     Route::get('/admin/company-documents/all', [CompanyDocumentController::class, 'AllCompanyDocuments'])->name('all.company.documents');

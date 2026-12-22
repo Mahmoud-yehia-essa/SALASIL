@@ -234,6 +234,13 @@
         <li class="menu-label">Communication</li>
 
         <li>
+            <a href="{{ route('admin.push.notifications') }}">
+                <div class="parent-icon"><i class='bx bx-bell-plus text-info'></i></div>
+                <div class="menu-title">Push Notifications</div>
+            </a>
+        </li>
+
+        <li>
             <a href="{{ route('all.conversations') }}">
                 <div class="parent-icon"><i class='bx bx-conversation'></i></div>
                 <div class="menu-title">Direct Chat & System</div>

@@ -339,34 +339,37 @@ class TransportCompanyService
                 . ($routeUr !== '' ? " ({$routeUr})" : '')
                 . " آپ کو تفویض کیا ہے۔ تفصیلات دیکھنے کے لیے ٹیپ کریں۔";
 
+            $notifData = [
+                'type'         => 'order',
+                'title'        => $titleEn,
+                'body'         => $bodyEn,
+                'title_en'     => $titleEn,
+                'body_en'      => $bodyEn,
+                'title_ar'     => $titleAr,
+                'body_ar'      => $bodyAr,
+                'title_ur'     => $titleUr,
+                'body_ur'      => $bodyUr,
+                'reference_id' => $orderCode,
+                'action_route' => '/driver_active_trips_screen',
+                'metadata'     => [
+                    'order_id'      => $orderId,
+                    'order_number'  => $orderCode,
+                    'invitation_id' => $invitationId,
+                    'company_name'  => $companyName,
+                ],
+            ];
+            $notifId = (string) Str::uuid();
             DB::table('notifications')->insert([
-                'id'              => (string) Str::uuid(),
+                'id'              => $notifId,
                 'type'            => 'App\\Notifications\\CompanyTripAssignedNotification',
                 'notifiable_type' => 'App\\Models\\User',
                 'notifiable_id'   => $subDriverId,
-                'data'            => json_encode([
-                    'type'         => 'order',
-                    'title'        => $titleEn,
-                    'body'         => $bodyEn,
-                    'title_en'     => $titleEn,
-                    'body_en'      => $bodyEn,
-                    'title_ar'     => $titleAr,
-                    'body_ar'      => $bodyAr,
-                    'title_ur'     => $titleUr,
-                    'body_ur'      => $bodyUr,
-                    'reference_id' => $orderCode,
-                    'action_route' => '/driver_active_trips_screen',
-                    'metadata'     => [
-                        'order_id'      => $orderId,
-                        'order_number'  => $orderCode,
-                        'invitation_id' => $invitationId,
-                        'company_name'  => $companyName,
-                    ],
-                ], JSON_UNESCAPED_UNICODE),
+                'data'            => json_encode($notifData, JSON_UNESCAPED_UNICODE),
                 'read_at'         => null,
                 'created_at'      => now(),
                 'updated_at'      => now(),
             ]);
+            FcmPushService::sendToUserId($subDriverId, array_merge($notifData, ['notification_id' => $notifId]));
         } catch (\Throwable $e) {
             // Non-blocking notification
         }

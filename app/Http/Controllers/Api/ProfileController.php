@@ -356,12 +356,15 @@ class ProfileController extends Controller
     }
 
     /**
-     * Update FCM / Firebase Token.
+     * Update FCM / Firebase Token (supports multi-device storage + legacy column).
      */
     public function updateFirebaseToken(Request $request)
     {
         $validator = Validator::make($request->all(), [
             'firebase_token' => 'required|string',
+            'platform'       => 'nullable|string|max:20',
+            'app_type'       => 'nullable|string|max:20',
+            'device_name'    => 'nullable|string|max:150',
         ]);
 
         if ($validator->fails()) {
@@ -373,12 +376,34 @@ class ProfileController extends Controller
         }
 
         $user = $request->user();
-        $user->firebase_token = $request->firebase_token;
-        $user->save();
+        \App\Services\FcmPushService::registerToken(
+            $user,
+            $request->firebase_token,
+            $request->input('platform'),
+            $request->input('app_type'),
+            $request->input('device_name')
+        );
+
+        return response()->json([
+            'status'       => true,
+            'message'      => 'Firebase token updated successfully',
+            'unread_count' => \App\Services\FcmPushService::getUnreadCountForUser($user->id),
+        ], 200);
+    }
+
+    /**
+     * Remove FCM / Firebase Token on logout.
+     */
+    public function removeFirebaseToken(Request $request)
+    {
+        $user = $request->user();
+        if ($user) {
+            \App\Services\FcmPushService::removeToken($user, $request->input('firebase_token'));
+        }
 
         return response()->json([
             'status'  => true,
-            'message' => 'Firebase token updated successfully'
+            'message' => 'Firebase token removed successfully',
         ], 200);
     }
 

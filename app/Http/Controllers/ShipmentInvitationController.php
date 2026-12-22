@@ -117,6 +117,40 @@ class ShipmentInvitationController extends Controller
             'status'          => 'pending',
         ]);
 
+        // Notify invited driver in-app bell + external FCM Push with Badge count
+        try {
+            $targetDriver = User::find($request->driver_id);
+            $shipment = Shipment::with(['pickupCity', 'dropoffCity'])->find($request->shipment_id);
+            if ($targetDriver && $shipment) {
+                $origEn = $shipment->pickupCity->name_en ?? 'Origin';
+                $destEn = $shipment->dropoffCity->name_en ?? 'Destination';
+                $origAr = $shipment->pickupCity->name_ar ?? $origEn;
+                $destAr = $shipment->dropoffCity->name_ar ?? $destEn;
+                $code = $shipment->tracking_number ?: ('SHP-' . $shipment->id);
+                $priceStr = number_format((float) $request->offered_price, 0);
+
+                $targetDriver->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => 'order',
+                    'title'        => "New Shipment Invitation · #{$code}",
+                    'body'         => "You are invited to haul shipment #{$code} ({$origEn} → {$destEn}) · Offered payout: {$priceStr} KWD.",
+                    'title_en'     => "New Shipment Invitation · #{$code}",
+                    'body_en'      => "You are invited to haul shipment #{$code} ({$origEn} → {$destEn}) · Offered payout: {$priceStr} KWD.",
+                    'title_ar'     => "دعوة شحنة جديدة · #{$code}",
+                    'body_ar'      => "تمت دعوتك لتنفيذ الشحنة #{$code} ({$origAr} ← {$destAr}) بأجر {$priceStr} د.ك.",
+                    'title_ur'     => "نئی شپمنٹ دعوت · #{$code}",
+                    'body_ur'      => "آپ کو شپمنٹ #{$code} ({$origEn} → {$destEn}) کے لیے مدعو کیا گیا ہے · پیشکش: {$priceStr} KWD۔",
+                    'reference_id' => $code,
+                    'action_route' => '/driver_trip_requests_screen',
+                    'metadata'     => [
+                        'invitation_id' => $invitation->id,
+                        'shipment_id'   => $shipment->id,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $e) {
+            // Do not fail invitation creation on push error
+        }
+
         $notification = [
             'message'    => 'Invitation #' . $invitation->id . ' Sent Successfully to Driver!',
             'alert-type' => 'success'

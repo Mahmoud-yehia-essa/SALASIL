@@ -99,6 +99,8 @@ Route::post('/driver/notifications/mark-all-read', [DriverHomeController::class,
 Route::delete('/driver/notifications/clear-all', [DriverHomeController::class, 'clearAllNotifications']);
 Route::post('/driver/notifications/{id}/read', [DriverHomeController::class, 'markNotificationRead']);
 Route::delete('/driver/notifications/{id}', [DriverHomeController::class, 'deleteNotification']);
+Route::post('/driver/fcm-token', [DriverHomeController::class, 'registerFcmToken']);
+Route::post('/driver/fcm-token/remove', [DriverHomeController::class, 'removeFcmToken']);
 
 Route::get('/settings/app', [AppSettingsController::class, 'index']);
 Route::get('/app-update/check', [ApiAppUpdateController::class, 'check']);
@@ -186,6 +188,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/profile/update', [ProfileController::class, 'updateProfile']);
     Route::post('/profile/change-password', [ProfileController::class, 'changePassword']);
     Route::post('/profile/update-firebase-token', [ProfileController::class, 'updateFirebaseToken']);
+    Route::post('/profile/remove-firebase-token', [ProfileController::class, 'removeFirebaseToken']);
 
     // Countries Management
     Route::post('/countries', [CountryController::class, 'store']);

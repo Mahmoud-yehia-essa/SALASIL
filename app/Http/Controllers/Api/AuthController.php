@@ -788,8 +788,13 @@ class AuthController extends Controller
 
         // 5. Update FCM / Firebase Token if provided
         if ($request->filled('firebase_token')) {
-            $user->firebase_token = $request->firebase_token;
-            $user->save();
+            \App\Services\FcmPushService::registerToken(
+                $user,
+                $request->firebase_token,
+                $request->input('platform'),
+                $request->input('app_type'),
+                $request->input('device_name')
+            );
         }
 
         // 6. Generate Sanctum Bearer Token

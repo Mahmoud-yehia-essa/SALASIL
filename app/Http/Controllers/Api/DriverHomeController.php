@@ -7686,6 +7686,61 @@ class DriverHomeController extends Controller
     }
 
     /**
+     * Register / update FCM push notification token for the driver app.
+     */
+    public function registerFcmToken(Request $request)
+    {
+        $token = trim((string) $request->input('firebase_token', $request->input('fcm_token', '')));
+        if ($token === '') {
+            return response()->json([
+                'status'  => false,
+                'message' => 'firebase_token is required.',
+            ], 422);
+        }
+
+        $driverId = $this->resolveDriverId($request);
+        $driver = User::find($driverId);
+        if (!$driver) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Driver not found.',
+            ], 404);
+        }
+
+        \App\Services\FcmPushService::registerToken(
+            $driver,
+            $token,
+            $request->input('platform'),
+            $request->input('app_type', 'driver'),
+            $request->input('device_name')
+        );
+
+        return response()->json([
+            'status'       => true,
+            'message'      => 'Driver FCM token saved successfully.',
+            'unread_count' => \App\Services\FcmPushService::getUnreadCountForUser($driver->id),
+        ], 200);
+    }
+
+    /**
+     * Remove FCM token for the driver app on logout.
+     */
+    public function removeFcmToken(Request $request)
+    {
+        $driverId = $this->resolveDriverId($request);
+        $driver = User::find($driverId);
+        \App\Services\FcmPushService::removeToken(
+            $driver,
+            $request->input('firebase_token', $request->input('fcm_token'))
+        );
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Driver FCM token removed successfully.',
+        ], 200);
+    }
+
+    /**
      * Ensure legacy driver profiles have at least one matching row in driver_trucks
      * and that one truck is flagged is_default = 1 when trucks exist.
      */
