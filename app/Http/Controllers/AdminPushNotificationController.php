@@ -19,6 +19,7 @@ class AdminPushNotificationController extends Controller
      */
     public function index(Request $request)
     {
+        FcmPushService::ensureSchema();
         $fcmStatus = FcmPushService::status(false);
 
         $hasLogsTable   = Schema::hasTable('push_notification_logs');
@@ -53,7 +54,7 @@ class AdminPushNotificationController extends Controller
 
         $stats = [
             'total_campaigns'     => $hasLogsTable ? PushNotificationLog::count() : 0,
-            'active_devices'      => $hasTokensTable ? UserFcmToken::count() : ($customersWithPush + $driversWithPush),
+            'active_devices'      => $hasTokensTable ? max(UserFcmToken::count(), $customersWithPush + $driversWithPush) : ($customersWithPush + $driversWithPush),
             'customers_with_push' => $customersWithPush,
             'drivers_with_push'   => $driversWithPush,
         ];
@@ -67,11 +68,40 @@ class AdminPushNotificationController extends Controller
     }
 
     /**
+     * Upload or paste Firebase Service Account JSON directly from Admin Panel (cPanel-friendly).
+     */
+    public function uploadCredentials(Request $request)
+    {
+        $rawJson = '';
+        if ($request->hasFile('credentials_file') && $request->file('credentials_file')->isValid()) {
+            $rawJson = (string) file_get_contents($request->file('credentials_file')->getRealPath());
+        } elseif ($request->filled('credentials_json')) {
+            $rawJson = (string) $request->input('credentials_json');
+        }
+
+        if (trim($rawJson) === '') {
+            return redirect()->route('admin.push.notifications')->with([
+                'message'    => 'Please select a Firebase Service Account .json file or paste its JSON content.',
+                'alert-type' => 'error',
+            ]);
+        }
+
+        $result = FcmPushService::saveCredentialsJson($rawJson);
+
+        return redirect()->route('admin.push.notifications')->with([
+            'message'    => $result['message'] ?? 'Firebase credentials updated.',
+            'alert-type' => !empty($result['ok']) ? 'success' : 'warning',
+        ]);
+    }
+
+    /**
      * Send push notification from Admin Panel to All / Customers / Drivers / Specific User.
      * Saves to in-app Bell notifications AND dispatches external FCM push with updated Badge count.
      */
     public function send(Request $request)
     {
+        FcmPushService::ensureSchema();
+
         $request->validate([
             'target_audience' => 'required|in:all,customers,drivers,specific',
             'target_user_id'  => 'required_if:target_audience,specific|nullable|exists:users,id',
@@ -97,8 +127,8 @@ class AdminPushNotificationController extends Controller
         $titleUr = $request->filled('title_ur') ? trim($request->title_ur) : $autoTitleUr;
         $bodyUr  = $request->filled('body_ur') ? trim($request->body_ur) : $autoBodyUr;
 
-        $audience   = $request->target_audience;
-        $saveToBell = $request->has('save_to_bell') ? (bool) $request->save_to_bell : true;
+        $audience    = $request->target_audience;
+        $saveToBell  = $request->boolean('save_to_bell');
         $actionRoute = $request->filled('action_route') ? trim($request->action_route) : '/notifications_screen';
 
         // Resolve recipients
@@ -136,20 +166,29 @@ class AdminPushNotificationController extends Controller
         $totalRecipients = $recipients->count();
         $fcmSent   = 0;
         $fcmFailed = 0;
+        $noTokenRecipients = 0;
+        $lastError = null;
 
         foreach ($recipients as $user) {
+            $notifId = (string) \Illuminate\Support\Str::uuid();
             if ($saveToBell) {
                 // Save in Bell inbox directly (without double-sending via FcmChannel) so we can accurately count FCM stats
                 $user->notifications()->create([
-                    'id'   => (string) \Illuminate\Support\Str::uuid(),
+                    'id'   => $notifId,
                     'type' => CustomerActivityNotification::class,
                     'data' => $payload,
                 ]);
             }
 
-            $res = FcmPushService::sendToUser($user, $payload);
+            $res = FcmPushService::sendToUser($user, array_merge($payload, ['notification_id' => $notifId]));
             $fcmSent   += (int) ($res['sent'] ?? 0);
             $fcmFailed += (int) ($res['failed'] ?? 0);
+            if (!empty($res['no_tokens'])) {
+                $noTokenRecipients++;
+            }
+            if (!empty($res['last_error'])) {
+                $lastError = $res['last_error'];
+            }
         }
 
         if (Schema::hasTable('push_notification_logs')) {
@@ -172,12 +211,29 @@ class AdminPushNotificationController extends Controller
             ]);
         }
 
-        $msg = "Notification dispatched to {$totalRecipients} recipient(s) — FCM Push delivered to {$fcmSent} device(s)"
-            . ($fcmFailed > 0 ? " ({$fcmFailed} failed/stale)." : '.');
+        $fcmConfigured = FcmPushService::getCredentials() !== null;
+        $alertType = 'success';
+        $msg = "Notification dispatched to {$totalRecipients} recipient(s)"
+            . ($saveToBell ? ' (saved to in-app Bell)' : '')
+            . " — External FCM Push delivered to {$fcmSent} device(s)";
+
+        if (!$fcmConfigured) {
+            $alertType = 'warning';
+            $msg .= '. Note: Firebase Service Account JSON is not uploaded on this server yet — upload it on this page to deliver external FCM pushes.';
+        } elseif ($fcmSent === 0 && $fcmFailed > 0 && $lastError) {
+            $alertType = 'warning';
+            $msg .= " ({$fcmFailed} failed: {$lastError}).";
+        } elseif ($fcmSent === 0 && $noTokenRecipients > 0) {
+            $msg .= '. Target user(s) will receive it in-app immediately and register their FCM push token automatically next time they open the updated app.';
+        } elseif ($fcmFailed > 0) {
+            $msg .= " ({$fcmFailed} failed" . ($lastError ? ": {$lastError}" : '') . ').';
+        } else {
+            $msg .= '.';
+        }
 
         return redirect()->route('admin.push.notifications')->with([
             'message'    => $msg,
-            'alert-type' => 'success',
+            'alert-type' => $alertType,
         ]);
     }
 
@@ -194,6 +250,7 @@ class AdminPushNotificationController extends Controller
      */
     public function destroy($id)
     {
+        FcmPushService::ensureSchema();
         if (Schema::hasTable('push_notification_logs')) {
             $log = PushNotificationLog::find($id);
             if ($log) {

@@ -395,6 +395,7 @@ Route::middleware('auth')->group(function () {
     // Push Notifications Center (Firebase FCM v1 Broadcast & Targeted Alerts)
     Route::get('/admin/push-notifications', [AdminPushNotificationController::class, 'index'])->name('admin.push.notifications');
     Route::post('/admin/push-notifications/send', [AdminPushNotificationController::class, 'send'])->name('admin.push.notifications.send');
+    Route::post('/admin/push-notifications/upload-credentials', [AdminPushNotificationController::class, 'uploadCredentials'])->name('admin.push.notifications.credentials.upload');
     Route::get('/admin/push-notifications/test-connection', [AdminPushNotificationController::class, 'testConnection'])->name('admin.push.notifications.test');
     Route::get('/admin/push-notifications/delete/{id}', [AdminPushNotificationController::class, 'destroy'])->name('admin.push.notifications.delete');
 

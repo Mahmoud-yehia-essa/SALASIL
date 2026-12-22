@@ -93,12 +93,49 @@ html.light-theme .push-table tbody td { border-bottom-color: #F1F5F9 !important;
             </span>
         @else
             <span class="badge bg-danger bg-opacity-20 text-danger border border-danger border-opacity-40 rounded-pill px-3 py-2 fw-semibold">
-                <i class="bx bx-error-circle me-1"></i>Firebase Not Configured
+                <i class="bx bx-error-circle me-1"></i>Firebase Key Missing on Server
             </span>
         @endif
+        <button type="button" class="btn btn-sm btn-outline-warning rounded-pill px-3 fw-semibold" data-bs-toggle="collapse" data-bs-target="#fcmCredentialsCollapse">
+            <i class="bx bx-key me-1"></i> {{ $fcmStatus['configured'] ? 'Update Firebase Key' : 'Upload Firebase Key' }}
+        </button>
         <button type="button" id="btnTestFcmConn" class="btn btn-sm btn-outline-info rounded-pill px-3 fw-semibold">
             <i class="bx bx-wifi me-1"></i> Test FCM Connection
         </button>
+    </div>
+</div>
+
+{{-- Firebase Service Account Credentials Upload Panel (cPanel Git ignores storage/app/firebase/) --}}
+<div class="collapse {{ !$fcmStatus['configured'] ? 'show' : '' }} mb-4" id="fcmCredentialsCollapse">
+    <div class="push-card border-warning border-opacity-50">
+        <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
+            <div>
+                <h6 class="fw-bold mb-1 text-warning">
+                    <i class="bx bx-shield-quarter me-1"></i>Firebase Service Account JSON Configuration
+                </h6>
+                <p class="small text-muted mb-0">
+                    Because private keys are excluded from Git (<code>storage/app/firebase/</code>), upload your Firebase Service Account <code>.json</code> file once on the live server to activate external FCM HTTP v1 pushes.
+                </p>
+            </div>
+        </div>
+        <form method="POST" action="{{ route('admin.push.notifications.credentials.upload') }}" enctype="multipart/form-data">
+            @csrf
+            <div class="row g-3 align-items-end">
+                <div class="col-md-5">
+                    <label class="form-label">Service Account JSON File (<code>firebase-credentials.json</code>)</label>
+                    <input type="file" name="credentials_file" accept=".json,application/json" class="form-control">
+                </div>
+                <div class="col-md-5">
+                    <label class="form-label">Or Paste JSON Content Directly</label>
+                    <input type="text" name="credentials_json" class="form-control" placeholder='{"type":"service_account","project_id":"salasil-logistics",...}'>
+                </div>
+                <div class="col-md-2">
+                    <button type="submit" class="btn btn-warning fw-bold w-100 rounded-3 py-2 text-dark">
+                        <i class="bx bx-upload me-1"></i> Save &amp; Verify
+                    </button>
+                </div>
+            </div>
+        </form>
     </div>
 </div>
 

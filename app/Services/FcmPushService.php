@@ -4,8 +4,10 @@ namespace App\Services;
 
 use App\Models\User;
 use App\Models\UserFcmToken;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -13,7 +15,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Firebase Cloud Messaging (FCM) HTTP v1 API Push Notification Engine.
  * - Pure PHP RS256 OAuth2 JWT auth (works seamlessly on cPanel shared hosting without extra Composer packages).
- * - Automatically localizes push title/body to the recipient's locale (en / ar / ur).
+ * - Self-healing schema (`ensureSchema`) auto-creates `user_fcm_tokens` and `push_notification_logs` on cPanel without SSH.
+ * - Automatically localizes push title/body to each device's active locale (en / ar / ur).
  * - Automatically attaches the real-time unread bell count as external app icon Badge for iOS (APNs) & Android.
  * - Supports multi-device tokens via user_fcm_tokens + backwards-compatible users.firebase_token.
  * - Automatically prunes invalid / unregistered tokens.
@@ -22,22 +25,185 @@ class FcmPushService
 {
     public const ANDROID_CHANNEL_ID = 'salasil_high_importance_channel';
 
-    /**
-     * Load Firebase Service Account JSON credentials.
-     */
-    public static function getCredentials(): ?array
-    {
-        $path = config('services.fcm.credentials_path', storage_path('app/firebase/firebase-credentials.json'));
-        if (!$path || !is_file($path) || !is_readable($path)) {
-            return null;
-        }
+    protected static bool $schemaChecked = false;
 
-        $json = json_decode((string) file_get_contents($path), true);
+    /**
+     * Self-heal required FCM tables/columns so cPanel deployments work immediately without running artisan migrate.
+     */
+    public static function ensureSchema(): void
+    {
+        if (self::$schemaChecked) {
+            return;
+        }
+        self::$schemaChecked = true;
+
+        try {
+            if (!Schema::hasTable('user_fcm_tokens')) {
+                Schema::create('user_fcm_tokens', function (Blueprint $table) {
+                    $table->id();
+                    $table->unsignedBigInteger('user_id')->index();
+                    $table->string('token', 512);
+                    $table->char('token_hash', 64)->unique();
+                    $table->string('platform', 20)->default('unknown')->index();
+                    $table->string('app_type', 20)->default('unknown')->index();
+                    $table->string('locale', 10)->nullable();
+                    $table->string('device_name', 150)->nullable();
+                    $table->timestamp('last_used_at')->nullable();
+                    $table->timestamps();
+                });
+            } elseif (!Schema::hasColumn('user_fcm_tokens', 'locale')) {
+                Schema::table('user_fcm_tokens', function (Blueprint $table) {
+                    $table->string('locale', 10)->nullable()->after('app_type');
+                });
+            }
+
+            if (!Schema::hasTable('push_notification_logs')) {
+                Schema::create('push_notification_logs', function (Blueprint $table) {
+                    $table->id();
+                    $table->string('title_en', 255);
+                    $table->string('title_ar', 255)->nullable();
+                    $table->string('title_ur', 255)->nullable();
+                    $table->text('body_en');
+                    $table->text('body_ar')->nullable();
+                    $table->text('body_ur')->nullable();
+                    $table->string('type', 40)->default('system')->index();
+                    $table->string('target_audience', 32)->default('all')->index();
+                    $table->unsignedBigInteger('target_user_id')->nullable()->index();
+                    $table->string('action_route', 120)->nullable();
+                    $table->boolean('saved_to_bell')->default(true);
+                    $table->unsignedInteger('total_recipients')->default(0);
+                    $table->unsignedInteger('fcm_sent_count')->default(0);
+                    $table->unsignedInteger('fcm_failed_count')->default(0);
+                    $table->unsignedBigInteger('sent_by')->nullable();
+                    $table->timestamps();
+                });
+            }
+        } catch (\Throwable $e) {
+            Log::warning('FCM ensureSchema skipped: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Validate a decoded Firebase Service Account JSON array.
+     */
+    protected static function normalizeCredentialsArray(?array $json): ?array
+    {
         if (!is_array($json) || empty($json['project_id']) || empty($json['client_email']) || empty($json['private_key'])) {
             return null;
         }
 
+        $json['private_key'] = str_replace('\\n', "\n", (string) $json['private_key']);
         return $json;
+    }
+
+    /**
+     * Load Firebase Service Account JSON credentials from env vars or file paths.
+     */
+    public static function getCredentials(): ?array
+    {
+        // 1. Direct JSON or Base64 JSON in .env (convenient for cPanel / Docker)
+        $rawEnvJson = env('FIREBASE_CREDENTIALS_JSON');
+        if (is_string($rawEnvJson) && trim($rawEnvJson) !== '') {
+            $parsed = self::normalizeCredentialsArray(json_decode(trim($rawEnvJson), true));
+            if ($parsed) {
+                return $parsed;
+            }
+        }
+
+        $b64Env = env('FIREBASE_CREDENTIALS_BASE64');
+        if (is_string($b64Env) && trim($b64Env) !== '') {
+            $decoded = base64_decode(trim($b64Env), true);
+            if (is_string($decoded) && $decoded !== '') {
+                $parsed = self::normalizeCredentialsArray(json_decode($decoded, true));
+                if ($parsed) {
+                    return $parsed;
+                }
+            }
+        }
+
+        // 2. Individual env variables
+        $envProject = env('FIREBASE_PROJECT_ID');
+        $envEmail   = env('FIREBASE_CLIENT_EMAIL');
+        $envKey     = env('FIREBASE_PRIVATE_KEY');
+        if ($envProject && $envEmail && $envKey) {
+            $parsed = self::normalizeCredentialsArray([
+                'project_id'   => trim((string) $envProject),
+                'client_email' => trim((string) $envEmail),
+                'private_key'  => (string) $envKey,
+                'token_uri'    => env('FIREBASE_TOKEN_URI', 'https://oauth2.googleapis.com/token'),
+            ]);
+            if ($parsed) {
+                return $parsed;
+            }
+        }
+
+        // 3. File paths inside storage/app/firebase/
+        $candidatePaths = array_unique(array_filter([
+            config('services.fcm.credentials_path'),
+            storage_path('app/firebase/firebase-credentials.json'),
+            base_path('storage/app/firebase/firebase-credentials.json'),
+        ]));
+
+        foreach ($candidatePaths as $path) {
+            if (is_string($path) && is_file($path) && is_readable($path)) {
+                $parsed = self::normalizeCredentialsArray(json_decode((string) file_get_contents($path), true));
+                if ($parsed) {
+                    return $parsed;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Validate and store a Firebase Service Account JSON file securely in storage/app/firebase/firebase-credentials.json.
+     */
+    public static function saveCredentialsJson(string $rawJson): array
+    {
+        $decoded = json_decode(trim($rawJson), true);
+        $creds = self::normalizeCredentialsArray(is_array($decoded) ? $decoded : null);
+        if (!$creds) {
+            return [
+                'ok'      => false,
+                'message' => 'Invalid Firebase Service Account JSON. It must contain project_id, client_email, and private_key.',
+            ];
+        }
+
+        $pkey = @openssl_pkey_get_private($creds['private_key']);
+        if ($pkey === false) {
+            return [
+                'ok'      => false,
+                'message' => 'The private_key inside the JSON could not be parsed by OpenSSL. Please upload the original Firebase Service Account JSON file.',
+            ];
+        }
+
+        $targetPath = config('services.fcm.credentials_path') ?: storage_path('app/firebase/firebase-credentials.json');
+        $dir = dirname($targetPath);
+        if (!File::isDirectory($dir)) {
+            File::makeDirectory($dir, 0750, true, true);
+        }
+
+        // Block any accidental web access if storage were ever web-exposed
+        $htaccess = $dir . DIRECTORY_SEPARATOR . '.htaccess';
+        if (!File::exists($htaccess)) {
+            @file_put_contents($htaccess, "Order deny,allow\nDeny from all\n");
+        }
+
+        file_put_contents($targetPath, json_encode($creds, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        @chmod($targetPath, 0600);
+
+        $cacheKey = 'fcm_v1_oauth_token_' . md5($creds['project_id'] . '|' . $creds['client_email']);
+        try {
+            Cache::store('file')->forget($cacheKey);
+        } catch (\Throwable $e) {}
+
+        $status = self::status(true);
+        return [
+            'ok'      => !empty($status['configured']) && !empty($status['oauth_ok']),
+            'status'  => $status,
+            'message' => $status['message'] ?? 'Credentials saved.',
+        ];
     }
 
     /**
@@ -52,7 +218,7 @@ class FcmPushService
                 'project_id'   => null,
                 'client_email' => null,
                 'oauth_ok'     => false,
-                'message'      => 'Firebase credentials JSON file not found at storage/app/firebase/firebase-credentials.json.',
+                'message'      => 'Firebase Service Account JSON is missing on this server (storage/app/firebase/firebase-credentials.json). Upload it below to activate push notifications.',
             ];
         }
 
@@ -62,8 +228,8 @@ class FcmPushService
             $token = self::getAccessToken($creds);
             $oauthOk = !empty($token);
             $message = $oauthOk
-                ? 'Firebase FCM HTTP v1 OAuth2 connection verified successfully.'
-                : 'Credentials loaded, but OAuth2 token exchange failed. Check server internet/SSL access.';
+                ? 'Firebase FCM HTTP v1 OAuth2 connection verified successfully (' . $creds['project_id'] . ').'
+                : 'Credentials loaded, but Google OAuth2 token exchange failed. Check server internet/SSL access.';
         }
 
         return [
@@ -75,6 +241,24 @@ class FcmPushService
         ];
     }
 
+    protected static function normalizeLocale(?string $locale): ?string
+    {
+        if (!$locale) {
+            return null;
+        }
+        $clean = strtolower(trim($locale));
+        if (str_starts_with($clean, 'ar')) {
+            return 'ar';
+        }
+        if (str_starts_with($clean, 'ur')) {
+            return 'ur';
+        }
+        if (str_starts_with($clean, 'en')) {
+            return 'en';
+        }
+        return null;
+    }
+
     /**
      * Register / update a device FCM token for a user.
      */
@@ -83,17 +267,30 @@ class FcmPushService
         string $token,
         ?string $platform = null,
         ?string $appType = null,
-        ?string $deviceName = null
+        ?string $deviceName = null,
+        ?string $locale = null
     ): void {
         $token = trim($token);
         if ($token === '' || strlen($token) < 20) {
             return;
         }
 
-        // Keep legacy column synced for backwards compatibility
+        self::ensureSchema();
+        $normLocale = self::normalizeLocale($locale);
+
+        $userDirty = false;
         if ($user->firebase_token !== $token) {
             $user->firebase_token = $token;
-            $user->save();
+            $userDirty = true;
+        }
+        if ($normLocale && Schema::hasColumn('users', 'locale') && $user->locale !== $normLocale) {
+            $user->locale = $normLocale;
+            $userDirty = true;
+        }
+        if ($userDirty) {
+            try {
+                $user->save();
+            } catch (\Throwable $e) {}
         }
 
         try {
@@ -113,17 +310,19 @@ class FcmPushService
 
             $hash = hash('sha256', $token);
 
-            UserFcmToken::updateOrCreate(
-                ['token_hash' => $hash],
-                [
-                    'user_id'      => $user->id,
-                    'token'        => $token,
-                    'platform'     => $platform,
-                    'app_type'     => $appType,
-                    'device_name'  => $deviceName ? mb_substr(trim($deviceName), 0, 150) : null,
-                    'last_used_at' => now(),
-                ]
-            );
+            $attrs = [
+                'user_id'      => $user->id,
+                'token'        => $token,
+                'platform'     => $platform,
+                'app_type'     => $appType,
+                'device_name'  => $deviceName ? mb_substr(trim($deviceName), 0, 150) : null,
+                'last_used_at' => now(),
+            ];
+            if (Schema::hasColumn('user_fcm_tokens', 'locale')) {
+                $attrs['locale'] = $normLocale ?: (self::normalizeLocale($user->locale ?? null) ?: 'en');
+            }
+
+            UserFcmToken::updateOrCreate(['token_hash' => $hash], $attrs);
         } catch (\Throwable $e) {
             Log::warning('FCM registerToken skipped: ' . $e->getMessage());
         }
@@ -135,6 +334,7 @@ class FcmPushService
     public static function removeToken(?User $user = null, ?string $token = null): void
     {
         $token = $token ? trim($token) : null;
+        self::ensureSchema();
 
         try {
             if (Schema::hasTable('user_fcm_tokens')) {
@@ -151,28 +351,36 @@ class FcmPushService
         if ($user) {
             if (!$token || $user->firebase_token === $token) {
                 $user->firebase_token = null;
-                $user->save();
+                try {
+                    $user->save();
+                } catch (\Throwable $e) {}
             }
         }
     }
 
     /**
-     * Collect all unique active FCM tokens for a given user.
+     * Collect all unique active FCM tokens (with per-device locale) for a given user.
+     *
+     * @return array<int, array{token: string, locale: string}>
      */
-    public static function getTokensForUser(User $user): array
+    public static function getDeviceEntriesForUser(User $user): array
     {
-        $tokens = [];
+        self::ensureSchema();
+        $fallbackLocale = self::normalizeLocale($user->locale ?? null) ?: 'en';
+        $entries = [];
 
         try {
             if (Schema::hasTable('user_fcm_tokens')) {
+                $hasLocaleCol = Schema::hasColumn('user_fcm_tokens', 'locale');
+                $cols = $hasLocaleCol ? ['token', 'locale'] : ['token'];
                 $rows = UserFcmToken::where('user_id', $user->id)
                     ->orderByDesc('last_used_at')
-                    ->pluck('token')
-                    ->all();
-                foreach ($rows as $t) {
-                    $t = trim((string) $t);
+                    ->get($cols);
+                foreach ($rows as $row) {
+                    $t = trim((string) $row->token);
                     if ($t !== '' && strlen($t) >= 20) {
-                        $tokens[$t] = $t;
+                        $loc = $hasLocaleCol ? (self::normalizeLocale($row->locale ?? null) ?: $fallbackLocale) : $fallbackLocale;
+                        $entries[$t] = ['token' => $t, 'locale' => $loc];
                     }
                 }
             }
@@ -182,12 +390,20 @@ class FcmPushService
 
         if (!empty($user->firebase_token)) {
             $t = trim((string) $user->firebase_token);
-            if ($t !== '' && strlen($t) >= 20) {
-                $tokens[$t] = $t;
+            if ($t !== '' && strlen($t) >= 20 && !isset($entries[$t])) {
+                $entries[$t] = ['token' => $t, 'locale' => $fallbackLocale];
             }
         }
 
-        return array_values($tokens);
+        return array_values($entries);
+    }
+
+    /**
+     * Collect all unique active FCM token strings for a given user.
+     */
+    public static function getTokensForUser(User $user): array
+    {
+        return array_map(fn (array $entry) => $entry['token'], self::getDeviceEntriesForUser($user));
     }
 
     /**
@@ -211,12 +427,12 @@ class FcmPushService
     public static function sendToUserId(int $userId, array $payload): array
     {
         if ($userId <= 0) {
-            return ['sent' => 0, 'failed' => 0];
+            return ['sent' => 0, 'failed' => 0, 'no_tokens' => true];
         }
 
         $user = User::find($userId);
         if (!$user) {
-            return ['sent' => 0, 'failed' => 0];
+            return ['sent' => 0, 'failed' => 0, 'no_tokens' => true];
         }
 
         return self::sendToUser($user, $payload);
@@ -225,29 +441,41 @@ class FcmPushService
     /**
      * Send an FCM HTTP v1 push notification to all registered devices of a User.
      *
-     * @return array{sent: int, failed: int, badge: int}
+     * @return array{sent: int, failed: int, badge: int, no_tokens?: bool, last_error?: string|null}
      */
     public static function sendToUser(User $user, array $payload): array
     {
-        $tokens = self::getTokensForUser($user);
+        $deviceEntries = self::getDeviceEntriesForUser($user);
         $unreadCount = self::getUnreadCountForUser($user->id);
         $badgeCount = max(1, $unreadCount);
 
-        if (empty($tokens)) {
-            return ['sent' => 0, 'failed' => 0, 'badge' => $badgeCount];
+        if (empty($deviceEntries)) {
+            return ['sent' => 0, 'failed' => 0, 'badge' => $badgeCount, 'no_tokens' => true, 'last_error' => null];
         }
 
         $creds = self::getCredentials();
         if (!$creds) {
-            return ['sent' => 0, 'failed' => count($tokens), 'badge' => $badgeCount];
+            return [
+                'sent'       => 0,
+                'failed'     => count($deviceEntries),
+                'badge'      => $badgeCount,
+                'no_tokens'  => false,
+                'last_error' => 'Firebase Service Account JSON is missing on server.',
+            ];
         }
 
         $accessToken = self::getAccessToken($creds);
         if (!$accessToken) {
-            return ['sent' => 0, 'failed' => count($tokens), 'badge' => $badgeCount];
+            return [
+                'sent'       => 0,
+                'failed'     => count($deviceEntries),
+                'badge'      => $badgeCount,
+                'no_tokens'  => false,
+                'last_error' => 'Google OAuth2 token exchange failed.',
+            ];
         }
 
-        // Resolve multilingual title & body based on user's saved locale
+        // Resolve multilingual title & body
         $titleEn = (string) ($payload['title_en'] ?? $payload['title'] ?? 'SALASIL Notification');
         $bodyEn  = (string) ($payload['body_en'] ?? $payload['body'] ?? '');
 
@@ -267,22 +495,11 @@ class FcmPushService
             $bodyUr  = $bodyUr ?? $autoBodyUr;
         }
 
-        $locale = strtolower(trim((string) ($user->locale ?? 'en')));
-        if (str_starts_with($locale, 'ar')) {
-            $displayTitle = $titleAr ?: $titleEn;
-            $displayBody  = $bodyAr ?: $bodyEn;
-        } elseif (str_starts_with($locale, 'ur')) {
-            $displayTitle = $titleUr ?: $titleEn;
-            $displayBody  = $bodyUr ?: $bodyEn;
-        } else {
-            $displayTitle = $titleEn;
-            $displayBody  = $bodyEn;
-        }
-
         // FCM data values MUST all be strings
         $data = [
             'click_action'    => 'FLUTTER_NOTIFICATION_CLICK',
             'type'            => (string) ($payload['type'] ?? 'system'),
+            'category'        => (string) ($payload['type'] ?? 'system'),
             'reference_id'    => (string) ($payload['reference_id'] ?? ''),
             'action_route'    => (string) ($payload['action_route'] ?? '/notifications_screen'),
             'notification_id' => (string) ($payload['notification_id'] ?? ''),
@@ -297,6 +514,18 @@ class FcmPushService
         ];
 
         if (!empty($payload['metadata'])) {
+            $metaArr = is_array($payload['metadata']) ? $payload['metadata'] : null;
+            if ($metaArr) {
+                if (!empty($metaArr['order_id'])) {
+                    $data['order_id'] = (string) $metaArr['order_id'];
+                }
+                if (!empty($metaArr['request_id'])) {
+                    $data['request_id'] = (string) $metaArr['request_id'];
+                }
+                if (!empty($metaArr['invitation_id'])) {
+                    $data['invitation_id'] = (string) $metaArr['invitation_id'];
+                }
+            }
             $metaJson = is_string($payload['metadata'])
                 ? $payload['metadata']
                 : json_encode($payload['metadata'], JSON_UNESCAPED_UNICODE);
@@ -308,8 +537,23 @@ class FcmPushService
         $endpoint = "https://fcm.googleapis.com/v1/projects/{$creds['project_id']}/messages:send";
         $sent = 0;
         $failed = 0;
+        $lastError = null;
 
-        foreach ($tokens as $deviceToken) {
+        foreach ($deviceEntries as $entry) {
+            $deviceToken = $entry['token'];
+            $locale = $entry['locale'] ?? 'en';
+
+            if ($locale === 'ar') {
+                $displayTitle = $titleAr ?: $titleEn;
+                $displayBody  = $bodyAr ?: $bodyEn;
+            } elseif ($locale === 'ur') {
+                $displayTitle = $titleUr ?: $titleEn;
+                $displayBody  = $bodyUr ?: $bodyEn;
+            } else {
+                $displayTitle = $titleEn;
+                $displayBody  = $bodyEn;
+            }
+
             $message = [
                 'message' => [
                     'token'        => $deviceToken,
@@ -369,11 +613,22 @@ class FcmPushService
                         }
                     }
 
-                    // Automatically remove stale / uninstalled device tokens
+                    $lastError = trim("{$fcmCode} {$errorMsg}");
+
+                    // Automatically remove stale / uninstalled device tokens (do NOT delete valid tokens on APNs auth errors)
+                    $lowerErr = strtolower((string) $errorMsg);
+                    $isApnsServerConfigIssue = str_contains($lowerErr, 'apns')
+                        || str_contains($lowerErr, 'auth error from apns')
+                        || $fcmCode === 'THIRD_PARTY_AUTH_ERROR';
+
                     if (
-                        in_array($fcmCode, ['UNREGISTERED', 'INVALID_ARGUMENT'], true)
-                        || in_array($errorStatus, ['NOT_FOUND', 'UNREGISTERED'], true)
-                        || str_contains(strtolower((string) $errorMsg), 'not a valid fcm registration token')
+                        !$isApnsServerConfigIssue
+                        && (
+                            in_array($fcmCode, ['UNREGISTERED'], true)
+                            || in_array($errorStatus, ['NOT_FOUND', 'UNREGISTERED'], true)
+                            || str_contains($lowerErr, 'not a valid fcm registration token')
+                            || str_contains($lowerErr, 'requested entity was not found')
+                        )
                     ) {
                         self::removeToken($user, $deviceToken);
                     }
@@ -382,11 +637,18 @@ class FcmPushService
                 }
             } catch (\Throwable $e) {
                 $failed++;
+                $lastError = $e->getMessage();
                 Log::warning("FCM v1 exception for user #{$user->id}: " . $e->getMessage());
             }
         }
 
-        return ['sent' => $sent, 'failed' => $failed, 'badge' => $badgeCount];
+        return [
+            'sent'       => $sent,
+            'failed'     => $failed,
+            'badge'      => $badgeCount,
+            'no_tokens'  => false,
+            'last_error' => $lastError,
+        ];
     }
 
     /**

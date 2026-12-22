@@ -1083,6 +1083,14 @@ class ScheduledTripOrderController extends Controller
             \App\Services\AdminNotificationService::newOrderCreated($order);
         } catch (\Throwable $ignoreAdminNotif) {}
 
+        // Notify matching active drivers (Bell + FCM push) after HTTP response is flushed
+        $newOrderId = (int) $order->id;
+        app()->terminating(function () use ($newOrderId) {
+            try {
+                $this->notifyMatchingDriversOfNewOrder($newOrderId);
+            } catch (\Throwable $ignoreDriverBroadcast) {}
+        });
+
         $order->load(['scheduledTrip.route', 'customer', 'driver', 'truckType', 'invoice']);
         $this->attachFleetProgress($order);
 
@@ -2760,5 +2768,185 @@ class ScheduledTripOrderController extends Controller
             ]);
             \App\Services\FcmPushService::sendToUserId($driverId, array_merge($cancelNotifData, ['notification_id' => $cancelNotifId]));
         } catch (\Throwable $e) {}
+    }
+
+    /**
+     * Dispatch in-app Bell + Firebase FCM push notification to eligible active drivers
+     * whose main truck type (or transport company fleet) & origin country match a newly placed order.
+     */
+    private function notifyMatchingDriversOfNewOrder(int $orderId): void
+    {
+        if ($orderId <= 0) {
+            return;
+        }
+
+        $order = ScheduledTripOrder::with([
+            'scheduledTrip.route.originCountry',
+            'scheduledTrip.route.originCity.country',
+            'scheduledTrip.route.destinationCity',
+            'pickupCountry',
+            'pickupCity.country',
+            'dropoffCity',
+            'truckType',
+        ])->find($orderId);
+
+        if (!$order || in_array(strtolower((string) $order->status), ['canceled', 'cancelled', 'delivered', 'completed'], true)) {
+            return;
+        }
+
+        $trip = $order->scheduledTrip;
+        $targetTruckTypeId = (int) ($order->truck_type_id ?: ($trip ? $trip->truck_type_id : 0));
+        $targetTruckSubTypeId = (int) ($order->truck_sub_type_id ?: ($trip ? $trip->truck_sub_type_id : 0));
+
+        $originCountryId = (int) (
+            $order->pickup_country_id
+            ?: optional($order->pickupCity)->country_id
+            ?: optional(optional($trip)->route)->origin_country_id
+            ?: optional(optional(optional($trip)->route)->originCity)->country_id
+            ?: 0
+        );
+
+        $origCity = $order->pickupCity ?: optional(optional($trip)->route)->originCity;
+        $destCity = $order->dropoffCity ?: optional(optional($trip)->route)->destinationCity;
+
+        $origEn = $origCity ? ($origCity->name_en ?: $origCity->name_ar ?: 'Pick-Up') : 'Pick-Up';
+        $destEn = $destCity ? ($destCity->name_en ?: $destCity->name_ar ?: 'Drop-Off') : 'Drop-Off';
+        $origAr = $origCity ? ($origCity->name_ar ?: $origEn) : 'موقع التحميل';
+        $destAr = $destCity ? ($destCity->name_ar ?: $destEn) : 'موقع التسليم';
+        $origUr = $origCity ? ($origCity->name_ur ?: $origAr ?: $origEn) : $origEn;
+        $destUr = $destCity ? ($destCity->name_ur ?: $destAr ?: $destEn) : $destEn;
+
+        $ordCode = $order->order_number ?: ('STO-' . $order->id);
+        $trucksReq = max(1, (int) ($order->number_of_trucks ?: 1));
+        $perTruckPayout = $trip && (float) ($trip->driver_price ?? 0) > 0
+            ? (float) $trip->driver_price
+            : ($trip && (float) ($trip->price ?? 0) > 0
+                ? (float) $trip->price
+                : round(((float) ($order->total_price ?? 0)) / $trucksReq, 3));
+        $priceFmt = number_format($perTruckPayout, 0);
+
+        // Determine recipient drivers
+        $preAssignedDriverId = (int) ($order->driver_id ?: ($trip ? $trip->driver_id : 0));
+        if ($preAssignedDriverId > 0) {
+            $candidates = User::where('id', $preAssignedDriverId)
+                ->where('role', 'driver')
+                ->get();
+        } else {
+            $driverQuery = User::with(['driverProfile', 'driverTrucks'])
+                ->where('role', 'driver')
+                ->where('status', 'active');
+
+            if ($originCountryId > 0) {
+                $driverQuery->where(function ($q) use ($originCountryId) {
+                    $q->where('country_id', $originCountryId)
+                      ->orWhereNull('country_id');
+                });
+            }
+
+            $candidates = $driverQuery->limit(150)->get()->filter(function (User $drv) use ($targetTruckTypeId, $targetTruckSubTypeId) {
+                $profile = $drv->driverProfile;
+                if ($profile && ($profile->availability_status ?? 'available') === 'offline') {
+                    return false;
+                }
+
+                // Skip company sub-drivers (they only receive company-dispatched trips)
+                $meta = \App\Services\TransportCompanyService::resolveDriverAccountMeta($drv);
+                if (!empty($meta['is_company_driver'])) {
+                    return false;
+                }
+
+                // Respect driver's app_settings toggles if configured
+                if ($profile && !empty($profile->app_settings)) {
+                    $settings = is_array($profile->app_settings)
+                        ? $profile->app_settings
+                        : json_decode((string) $profile->app_settings, true);
+                    if (is_array($settings)) {
+                        if (array_key_exists('available_for_trips', $settings) && !filter_var($settings['available_for_trips'], FILTER_VALIDATE_BOOLEAN)) {
+                            return false;
+                        }
+                        if (array_key_exists('new_trip_requests_notification', $settings) && !filter_var($settings['new_trip_requests_notification'], FILTER_VALIDATE_BOOLEAN)) {
+                            return false;
+                        }
+                    }
+                }
+
+                if ($targetTruckTypeId <= 0) {
+                    return true;
+                }
+
+                if (!empty($meta['is_transport_company'])) {
+                    $fleetTypes = \App\Services\TransportCompanyService::getCompanyFleetTruckTypeIds((int) $drv->id);
+                    return empty($fleetTypes) || in_array($targetTruckTypeId, $fleetTypes, true);
+                }
+
+                $mainTruck = $drv->driverTrucks
+                    ? ($drv->driverTrucks->firstWhere('is_default', true) ?: $drv->driverTrucks->first())
+                    : null;
+                $drvTruckTypeId = (int) ($mainTruck ? $mainTruck->truck_type_id : ($profile ? $profile->truck_type_id : 0));
+                if ($drvTruckTypeId > 0 && $drvTruckTypeId !== $targetTruckTypeId) {
+                    return false;
+                }
+
+                if ($targetTruckSubTypeId > 0) {
+                    $drvSubTypeId = (int) ($mainTruck ? $mainTruck->truck_sub_type_id : ($profile ? $profile->truck_sub_type_id : 0));
+                    if ($drvSubTypeId > 0 && $drvSubTypeId !== $targetTruckSubTypeId) {
+                        return false;
+                    }
+                }
+
+                return $drvTruckTypeId > 0;
+            })->values();
+        }
+
+        if ($candidates->isEmpty()) {
+            return;
+        }
+
+        $titleEn = "New Trip Request Available · #{$ordCode}";
+        $bodyEn  = "New trip request ({$origEn} → {$destEn})" . ($perTruckPayout > 0 ? " · Payout: {$priceFmt} KWD" : '') . '. Tap to review and accept.';
+        $titleAr = "طلب رحلة جديد متاح · #{$ordCode}";
+        $bodyAr  = "يتوفر طلب رحلة جديد ({$origAr} ← {$destAr})" . ($perTruckPayout > 0 ? " بأجر {$priceFmt} د.ك" : '') . '. اضغط لعرض التفاصيل وقبول الرحلة.';
+        $titleUr = "نئی ٹرپ درخواست دستیاب ہے · #{$ordCode}";
+        $bodyUr  = "نئی ٹرپ درخواست ({$origUr} ← {$destUr})" . ($perTruckPayout > 0 ? " · معاوضہ: {$priceFmt} د.ك" : '') . '۔ تفصیلات دیکھنے اور قبول کرنے کے لیے ٹیپ کریں۔';
+
+        $notifData = [
+            'type'         => 'order',
+            'title'        => $titleEn,
+            'body'         => $bodyEn,
+            'title_en'     => $titleEn,
+            'body_en'      => $bodyEn,
+            'title_ar'     => $titleAr,
+            'body_ar'      => $bodyAr,
+            'title_ur'     => $titleUr,
+            'body_ur'      => $bodyUr,
+            'reference_id' => $ordCode,
+            'action_route' => '/trip_request_details_screen',
+            'metadata'     => [
+                'request_id'   => 'ord_' . $order->id,
+                'order_id'     => $order->id,
+                'order_number' => $ordCode,
+                'trip_id'      => $order->scheduled_trip_id,
+                'from_city'    => $origEn,
+                'to_city'      => $destEn,
+                'price_kwd'    => $perTruckPayout,
+            ],
+        ];
+
+        foreach ($candidates as $driverUser) {
+            try {
+                $notifId = (string) Str::uuid();
+                DB::table('notifications')->insert([
+                    'id'              => $notifId,
+                    'type'            => 'App\\Notifications\\NewTripRequestNotification',
+                    'notifiable_type' => User::class,
+                    'notifiable_id'   => $driverUser->id,
+                    'data'            => json_encode($notifData, JSON_UNESCAPED_UNICODE),
+                    'read_at'         => null,
+                    'created_at'      => now(),
+                    'updated_at'      => now(),
+                ]);
+                \App\Services\FcmPushService::sendToUser($driverUser, array_merge($notifData, ['notification_id' => $notifId]));
+            } catch (\Throwable $e) {}
+        }
     }
 }

@@ -365,6 +365,7 @@ class ProfileController extends Controller
             'platform'       => 'nullable|string|max:20',
             'app_type'       => 'nullable|string|max:20',
             'device_name'    => 'nullable|string|max:150',
+            'locale'         => 'nullable|string|max:10',
         ]);
 
         if ($validator->fails()) {
@@ -381,7 +382,8 @@ class ProfileController extends Controller
             $request->firebase_token,
             $request->input('platform'),
             $request->input('app_type'),
-            $request->input('device_name')
+            $request->input('device_name'),
+            $request->input('locale')
         );
 
         return response()->json([

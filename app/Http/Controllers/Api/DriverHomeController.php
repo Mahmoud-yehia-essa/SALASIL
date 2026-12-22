@@ -1088,7 +1088,7 @@ class DriverHomeController extends Controller
             'new_trip_requests_notification'   => true,
             'trip_status_updates_notification' => true,
             'payments_payouts_notification'    => true,
-            'offers_promotions_notification'   => false,
+            'offers_promotions_notification'   => true,
             'share_live_location'              => true,
         ];
 
@@ -7579,8 +7579,19 @@ class DriverHomeController extends Controller
                 '_raw_class'   => (string) $n->type,
             ];
         })->filter(function ($item) use ($allowNewTripsNotif, $allowTripStatusNotif, $allowPaymentsNotif, $allowOffersNotif) {
+            $meta = is_array($item['metadata'] ?? null) ? $item['metadata'] : [];
+            // Never hide Admin Panel broadcasts or direct customer invitations by DR-XXXXX code
+            if (($meta['source'] ?? '') === 'admin_push_panel' || !empty($meta['is_direct_customer_invite'])) {
+                return true;
+            }
+
             $type = $item['type'];
             $rawClass = $item['_raw_class'];
+            if ($rawClass === 'App\Notifications\DirectCustomerTripInvitationNotification'
+                || $rawClass === 'App\Notifications\DirectCustomerInvitationCanceledNotification') {
+                return true;
+            }
+
             $titleLower = strtolower((string) $item['title_en']);
             $isNewTripReq = ($rawClass === 'App\Notifications\NewTripRequestNotification')
                 || str_contains($titleLower, 'new trip request')
@@ -7698,7 +7709,14 @@ class DriverHomeController extends Controller
             ], 422);
         }
 
-        $driverId = $this->resolveDriverId($request);
+        $driverId = $this->resolveRequestDriverId($request, false);
+        if (!$driverId) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Authenticated driver identity is required.',
+            ], 401);
+        }
+
         $driver = User::find($driverId);
         if (!$driver) {
             return response()->json([
@@ -7712,7 +7730,8 @@ class DriverHomeController extends Controller
             $token,
             $request->input('platform'),
             $request->input('app_type', 'driver'),
-            $request->input('device_name')
+            $request->input('device_name'),
+            $request->input('locale')
         );
 
         return response()->json([
@@ -7727,12 +7746,12 @@ class DriverHomeController extends Controller
      */
     public function removeFcmToken(Request $request)
     {
-        $driverId = $this->resolveDriverId($request);
-        $driver = User::find($driverId);
-        \App\Services\FcmPushService::removeToken(
-            $driver,
-            $request->input('firebase_token', $request->input('fcm_token'))
-        );
+        $driverId = $this->resolveRequestDriverId($request, false);
+        $driver = $driverId ? User::find($driverId) : null;
+        $rawToken = $request->input('firebase_token', $request->input('fcm_token'));
+        if ($driver || !empty($rawToken)) {
+            \App\Services\FcmPushService::removeToken($driver, $rawToken);
+        }
 
         return response()->json([
             'status'  => true,

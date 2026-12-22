@@ -650,6 +650,20 @@ class AuthController extends Controller
 
             $userData = $this->formatUserData($user);
 
+            // 6b. Register device FCM token immediately if sent during registration
+            if ($request->filled('firebase_token')) {
+                try {
+                    \App\Services\FcmPushService::registerToken(
+                        $user,
+                        $request->firebase_token,
+                        $request->input('platform'),
+                        $request->input('app_type', $user->role === 'driver' ? 'driver' : 'customer'),
+                        $request->input('device_name'),
+                        $request->input('locale')
+                    );
+                } catch (\Throwable $ignoreFcmReg) {}
+            }
+
             // 7. Non-blocking notifications & deferred external Brevo email (never delays or fails 201 response)
             try {
                 $user->notify(new \App\Notifications\CustomerActivityNotification([
@@ -793,7 +807,8 @@ class AuthController extends Controller
                 $request->firebase_token,
                 $request->input('platform'),
                 $request->input('app_type'),
-                $request->input('device_name')
+                $request->input('device_name'),
+                $request->input('locale')
             );
         }
 

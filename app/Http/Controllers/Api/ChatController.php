@@ -190,6 +190,8 @@ class ChatController extends Controller
             } catch (\Throwable $e) {
                 Log::warning('Initial message broadcast skipped: ' . $e->getMessage());
             }
+
+            $this->notifyConversationParticipants($conversation, $user, $msg);
         }
 
         $conversation->load([
@@ -394,6 +396,8 @@ class ChatController extends Controller
             ->where('user_id', $user->id)
             ->update(['last_read_at' => Carbon::now()]);
 
+        $this->notifyConversationParticipants($conversation, $user, $message);
+
         $message->load(['sender:id,fname,lname,photo,role', 'replyTo.sender:id,fname,lname']);
 
         return response()->json([
@@ -521,5 +525,72 @@ class ChatController extends Controller
             'status'  => true,
             'message' => 'Conversation deleted successfully'
         ], 200);
+    }
+
+    /**
+     * Dispatch in-app Bell + Firebase FCM push notification to all other conversation participants.
+     */
+    private function notifyConversationParticipants(Conversation $conversation, User $sender, Message $message): void
+    {
+        try {
+            $recipientIds = ConversationParticipant::where('conversation_id', $conversation->id)
+                ->where('user_id', '!=', $sender->id)
+                ->pluck('user_id')
+                ->unique()
+                ->filter()
+                ->values()
+                ->all();
+
+            if (empty($recipientIds)) {
+                return;
+            }
+
+            $senderName = trim(($sender->fname ?? '') . ' ' . ($sender->lname ?? ''));
+            if ($senderName === '') {
+                $senderName = $sender->role === 'admin' ? 'Salasil Support' : ($sender->role === 'driver' ? 'Captain' : 'Customer');
+            }
+
+            $preview = trim((string) ($message->content ?? ''));
+            if ($preview === '') {
+                $preview = match ($message->message_type) {
+                    'image'    => 'Sent a photo',
+                    'audio'    => 'Sent a voice note',
+                    'location' => 'Shared a location pin',
+                    'file'     => 'Sent an attachment',
+                    default    => 'Sent a new message',
+                };
+            }
+            $previewShort = mb_substr($preview, 0, 160);
+            $notifType = $conversation->type === 'support' ? 'support' : 'order';
+
+            $recipients = User::whereIn('id', $recipientIds)->get();
+            foreach ($recipients as $recipient) {
+                if ($recipient->role === 'admin') {
+                    continue;
+                }
+                $recipient->notify(new \App\Notifications\CustomerActivityNotification([
+                    'type'         => $notifType,
+                    'title'        => "New Message from {$senderName}",
+                    'title_en'     => "New Message from {$senderName}",
+                    'title_ar'     => "رسالة جديدة من {$senderName}",
+                    'title_ur'     => "{$senderName} کی طرف سے نیا پیغام",
+                    'body'         => $previewShort,
+                    'body_en'      => $previewShort,
+                    'body_ar'      => $previewShort,
+                    'body_ur'      => $previewShort,
+                    'reference_id' => 'CHAT-' . $conversation->id,
+                    'action_route' => '/notifications_screen',
+                    'metadata'     => [
+                        'conversation_id' => $conversation->id,
+                        'message_id'      => $message->id,
+                        'sender_id'       => $sender->id,
+                        'sender_name'     => $senderName,
+                        'shipment_id'     => $conversation->shipment_id,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Chat push notification skipped: ' . $e->getMessage());
+        }
     }
 }
