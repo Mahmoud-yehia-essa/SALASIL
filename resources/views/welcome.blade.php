@@ -373,9 +373,16 @@
     </div>
 
     <!-- Footer -->
-    <p class="footer">
-        © 2026 SALASIL Platform. All rights reserved.
-    </p>
+    <div class="footer">
+        <div style="display:flex; justify-content:center; gap:18px; flex-wrap:wrap; margin-bottom:10px;">
+            <a href="{{ url('/privacy-policy') }}" style="color:#94A3B8; text-decoration:none;">Privacy Policy</a>
+            <span style="color:#334155;">•</span>
+            <a href="{{ url('/terms') }}" style="color:#94A3B8; text-decoration:none;">Terms of Service</a>
+            <span style="color:#334155;">•</span>
+            <a href="{{ url('/support') }}" style="color:#94A3B8; text-decoration:none;">Support</a>
+        </div>
+        <p>© 2026 SALASIL Platform. All rights reserved.</p>
+    </div>
 
 </div>
 

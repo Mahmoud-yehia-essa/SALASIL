@@ -36,6 +36,7 @@ use App\Http\Controllers\AppMaintenanceController;
 use App\Http\Controllers\AppDistributionController;
 use App\Http\Controllers\AdminDriverDocumentController;
 use App\Http\Controllers\AdminPushNotificationController;
+use App\Http\Controllers\PublicLegalController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', function () {
@@ -44,6 +45,14 @@ Route::get('/', function () {
     }
     return view('welcome');
 });
+
+// Public Legal & App Store / Google Play Pages (accessible without login)
+Route::get('/privacy-policy', [PublicLegalController::class, 'privacyPolicy'])->name('public.privacy');
+Route::redirect('/privacy', '/privacy-policy', 301);
+Route::get('/terms', [PublicLegalController::class, 'terms'])->name('public.terms');
+Route::redirect('/terms-of-service', '/terms', 301);
+Route::get('/support', [PublicLegalController::class, 'support'])->name('public.support');
+Route::redirect('/help', '/support', 301);
 
 // Public Client/Driver Digital Verification Profile (accessible to everyone)
 Route::get('/client/profile/{code}', [UserController::class, 'PublicUserProfile'])->name('public.user.profile');
