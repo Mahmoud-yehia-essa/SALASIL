@@ -268,10 +268,15 @@ class OrderFinancialSettlementService
         });
 
         if ($credited > 0 && $notifyTarget && $notifyPayload) {
-            try {
-                $notifyTarget->notify(new CustomerActivityNotification($notifyPayload));
-            } catch (\Throwable $e) {
-                Log::warning('Driver payout notification warning: ' . $e->getMessage());
+            $sendPayoutPush = \App\Http\Controllers\PaymentControlController::isDriverEarningsWalletEnabled()
+                && (\App\Http\Controllers\PaymentControlController::isEnabledForPlatform('ios')
+                    || \App\Http\Controllers\PaymentControlController::isEnabledForPlatform('android'));
+            if ($sendPayoutPush) {
+                try {
+                    $notifyTarget->notify(new CustomerActivityNotification($notifyPayload));
+                } catch (\Throwable $e) {
+                    Log::warning('Driver payout notification warning: ' . $e->getMessage());
+                }
             }
         }
 

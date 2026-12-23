@@ -873,11 +873,15 @@ class ScheduledTripOrderController extends Controller
                 $order->offer_expires_at = now()->addHours($offerHours);
             }
         }
-        $order->status         = 'new';
-        $requestedMethod       = strtolower(trim((string) ($request->payment_method ?: 'credit')));
-        $allowReviewSettlement = \App\Http\Controllers\PaymentControlController::isReviewSettlementAllowed();
-        $isSettlementRequested = in_array($requestedMethod, ['admin_settlement', 'invoice', 'postpaid', 'billing'], true);
-        $isCreditPayment       = in_array($requestedMethod, ['credit', 'wallet', 'salasil_credit', 'salasil_wallet'], true);
+        $order->status           = 'new';
+        $requestedMethod         = strtolower(trim((string) ($request->payment_method ?: 'credit')));
+        $platformPaymentsEnabled = \App\Http\Controllers\PaymentControlController::isEnabledForRequest($request);
+        $allowReviewSettlement   = !$platformPaymentsEnabled
+            || \App\Http\Controllers\PaymentControlController::isReviewSettlementAllowed();
+        $isSettlementRequested   = !$platformPaymentsEnabled
+            || in_array($requestedMethod, ['admin_settlement', 'invoice', 'postpaid', 'billing'], true);
+        $isCreditPayment         = !$isSettlementRequested
+            && in_array($requestedMethod, ['credit', 'wallet', 'salasil_credit', 'salasil_wallet'], true);
 
         if ($isSettlementRequested && !$allowReviewSettlement) {
             return response()->json([
@@ -1088,19 +1092,21 @@ class ScheduledTripOrderController extends Controller
                     ]
                 ]));
 
-                $notifUser->notify(new \App\Notifications\CustomerActivityNotification([
-                    'title'        => 'Invoice Generated #' . ('INV-' . date('Ymd') . '-STO' . sprintf('%04d', $order->id)),
-                    'body'         => 'A new invoice has been generated for your order #' . $order->order_number . ' with total amount ' . number_format($finalAmount, 3) . ' KWD (' . ($isCreditPayment ? 'Paid via Credit' : 'Unpaid') . ').',
-                    'type'         => 'invoice',
-                    'reference_id' => 'INV-' . date('Ymd') . '-STO' . sprintf('%04d', $order->id),
-                    'action_route' => '/invoices_screen',
-                    'metadata'     => [
-                        'order_id'       => $order->id,
-                        'order_number'   => $order->order_number,
-                        'amount'         => $finalAmount,
-                        'payment_status' => $isCreditPayment ? 'paid' : 'unpaid',
-                    ]
-                ]));
+                if ($platformPaymentsEnabled) {
+                    $notifUser->notify(new \App\Notifications\CustomerActivityNotification([
+                        'title'        => 'Invoice Generated #' . ('INV-' . date('Ymd') . '-STO' . sprintf('%04d', $order->id)),
+                        'body'         => 'A new invoice has been generated for your order #' . $order->order_number . ' with total amount ' . number_format($finalAmount, 3) . ' KWD (' . ($isCreditPayment ? 'Paid via Credit' : 'Unpaid') . ').',
+                        'type'         => 'invoice',
+                        'reference_id' => 'INV-' . date('Ymd') . '-STO' . sprintf('%04d', $order->id),
+                        'action_route' => '/invoices_screen',
+                        'metadata'     => [
+                            'order_id'       => $order->id,
+                            'order_number'   => $order->order_number,
+                            'amount'         => $finalAmount,
+                            'payment_status' => $isCreditPayment ? 'paid' : 'unpaid',
+                        ]
+                    ]));
+                }
             }
         } catch (\Throwable $ignoreOrderNotif) {}
 
@@ -2923,12 +2929,16 @@ class ScheduledTripOrderController extends Controller
             return;
         }
 
+        $showPriceInDriverPush = \App\Http\Controllers\PaymentControlController::isDriverEarningsWalletEnabled()
+            && \App\Http\Controllers\PaymentControlController::isEnabledForPlatform('ios')
+            && \App\Http\Controllers\PaymentControlController::isEnabledForPlatform('android');
+
         $titleEn = "New Trip Request Available · #{$ordCode}";
-        $bodyEn  = "New trip request ({$origEn} → {$destEn})" . ($perTruckPayout > 0 ? " · Payout: {$priceFmt} KWD" : '') . '. Tap to review and accept.';
+        $bodyEn  = "New trip request ({$origEn} → {$destEn})" . (($showPriceInDriverPush && $perTruckPayout > 0) ? " · Payout: {$priceFmt} KWD" : '') . '. Tap to review and accept.';
         $titleAr = "طلب رحلة جديد متاح · #{$ordCode}";
-        $bodyAr  = "يتوفر طلب رحلة جديد ({$origAr} ← {$destAr})" . ($perTruckPayout > 0 ? " بأجر {$priceFmt} د.ك" : '') . '. اضغط لعرض التفاصيل وقبول الرحلة.';
+        $bodyAr  = "يتوفر طلب رحلة جديد ({$origAr} ← {$destAr})" . (($showPriceInDriverPush && $perTruckPayout > 0) ? " بأجر {$priceFmt} د.ك" : '') . '. اضغط لعرض التفاصيل وقبول الرحلة.';
         $titleUr = "نئی ٹرپ درخواست دستیاب ہے · #{$ordCode}";
-        $bodyUr  = "نئی ٹرپ درخواست ({$origUr} ← {$destUr})" . ($perTruckPayout > 0 ? " · معاوضہ: {$priceFmt} د.ك" : '') . '۔ تفصیلات دیکھنے اور قبول کرنے کے لیے ٹیپ کریں۔';
+        $bodyUr  = "نئی ٹرپ درخواست ({$origUr} ← {$destUr})" . (($showPriceInDriverPush && $perTruckPayout > 0) ? " · معاوضہ: {$priceFmt} د.ك" : '') . '۔ تفصیلات دیکھنے اور قبول کرنے کے لیے ٹیپ کریں۔';
 
         $notifData = [
             'type'         => 'order',
